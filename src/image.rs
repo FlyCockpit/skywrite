@@ -10,8 +10,8 @@ use takumi::prelude::{
     OutputFormat, Quality, RenderOptions, Viewport,
 };
 
-/// Exact embedded Takumi release; keep in step with the `=x.y.z` pin in Cargo.toml.
-pub const TAKUMI_VERSION: &str = "2.22.1";
+/// Embedded Takumi release; keep in step with the pin in Cargo.toml.
+pub const TAKUMI_VERSION: &str = "2.23.2";
 const MAX_TEMPLATE_BYTES: usize = 1024 * 1024;
 const MAX_NODES: usize = 4096;
 const MAX_DEPTH: usize = 64;
