@@ -52,12 +52,7 @@ pub fn decoder_identity() -> Result<DecoderIdentity> {
     if let Some(identity) = IDENTITY.get() {
         return Ok(identity.clone());
     }
-    let out = crate::process::run(
-        "ffmpeg",
-        &crate::process::args(&["-version"]),
-        Duration::from_secs(10),
-        64 * 1024,
-    )?;
+    let out = crate::ffmpeg::query(crate::ffmpeg::Query::FfmpegVersion)?;
     let identity = DecoderIdentity::from_banner(&out.stdout)?;
     Ok(IDENTITY.get_or_init(|| identity).clone())
 }
@@ -203,23 +198,15 @@ fn decode_audio(
         .sample_rate
         .filter(|r| *r > 0)
         .context("audio has no sample rate")?;
-    let mut args = crate::process::args(&[
-        "-hide_banner",
-        "-nostdin",
-        "-loglevel",
-        "info",
-        "-xerror",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
-    ]);
-    args.push(crate::media::canonical_file(&info.path)?.into_os_string());
+    let mut args =
+        crate::process::args(&["-hide_banner", "-nostdin", "-loglevel", "info", "-xerror"]);
+    crate::ffmpeg::Input::file(&info.path)?.append(&mut args);
     args.extend(crate::process::args(&[
         "-map", "0:a:0", "-vn", "-sn", "-dn", "-threads", "1", "-af",
         "astats=metadata=0:reset=0:measure_perchannel=none:measure_overall=Number_of_samples+Peak_level+RMS_level",
         "-t", "21601", "-f", "null", "-", "-progress", "pipe:1", "-stats_period", "60", "-nostats",
     ]));
-    let output = crate::process::run("ffmpeg", &args, Duration::from_secs(600), 1024 * 1024)?;
+    let output = crate::ffmpeg::run(&args, Duration::from_secs(600), 1024 * 1024)?;
     let progress = String::from_utf8_lossy(&output.stdout);
     if !progress.lines().any(|line| line == "progress=end") {
         bail!("audio decode did not complete");

@@ -96,7 +96,7 @@ fn fft(values: &mut [Complex], inverse: bool) {
     }
 }
 fn decode(path: &Path, options: &SyncOptions) -> Result<(Vec<f64>, crate::media::MediaInfo)> {
-    let path = crate::media::canonical_file(path)?;
+    let path = crate::ffmpeg::canonical_file(path)?;
     let info = crate::media::probe(&path)?;
     ensure!(info.has_audio(), "{} has no audio stream", path.display());
     // Preserve audio delay relative to container origin, including nonzero/negative PTS.
@@ -110,13 +110,10 @@ fn decode(path: &Path, options: &SyncOptions) -> Result<(Vec<f64>, crate::media:
         "1",
         "-copyts",
         "-start_at_zero",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
     ]
     .into_iter()
     .map(Into::into)
-    .chain([path.into_os_string()])
+    .chain(crate::ffmpeg::Input::file(&path)?.into_args())
     .chain([
         "-map".into(),
         "0:a:0".into(),
@@ -133,7 +130,7 @@ fn decode(path: &Path, options: &SyncOptions) -> Result<(Vec<f64>, crate::media:
     ])
     .collect();
     let max_bytes = (options.max_audio_seconds * SAMPLE_RATE as f64 * 4.0).ceil() as usize + 65536;
-    let output = crate::process::run("ffmpeg", &args, Duration::from_secs(180), max_bytes)
+    let output = crate::ffmpeg::run(&args, Duration::from_secs(180), max_bytes)
         .context("decoding audio for synchronization")?;
     ensure!(
         output.stdout.len() % 4 == 0,
@@ -902,8 +899,8 @@ fn invert(fit: &mut Fit) {
 }
 pub fn align_audio(reference: &Path, asset: &Path, options: &SyncOptions) -> Result<SyncResult> {
     options.validate()?;
-    let rp = crate::media::canonical_file(reference)?;
-    let ap = crate::media::canonical_file(asset)?;
+    let rp = crate::ffmpeg::canonical_file(reference)?;
+    let ap = crate::ffmpeg::canonical_file(asset)?;
     let (rs, ri) = decode(&rp, options)?;
     let (asset_samples, ai) = decode(&ap, options)?;
     // Search shorter inside longer; inverse maps are converted back before reporting.

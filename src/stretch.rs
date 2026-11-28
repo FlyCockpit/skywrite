@@ -346,9 +346,8 @@ fn calibrate(speed: f64) -> Result<Calibration> {
         "48000",
         "-ac",
         "1",
-        "-i",
     ]);
-    args.push(input.into_os_string());
+    crate::ffmpeg::Input::file(&input)?.append(&mut args);
     let graph = format!(
         "aformat=sample_fmts=fltp:channel_layouts=stereo,{}",
         rubberband_core(speed, "calibration", source_len as u64)
@@ -366,8 +365,7 @@ fn calibrate(speed: f64) -> Result<Calibration> {
     ]));
     let expected_bytes =
         ((source_len as u64 + 2 * RUBBERBAND_PAD) as f64 / speed * 4.0).ceil() as usize;
-    let out = crate::process::run(
-        "ffmpeg",
+    let out = crate::ffmpeg::run(
         &args,
         Duration::from_secs(120),
         expected_bytes + 1024 * 1024,

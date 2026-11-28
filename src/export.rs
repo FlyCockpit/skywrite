@@ -292,7 +292,8 @@ fn prevent_source_overwrite(edit: &ValidatedEdit, path: &Path) -> Result<()> {
 }
 #[derive(Debug, Serialize)]
 struct RenderPlan {
-    args: Vec<String>,
+    #[serde(flatten)]
+    args: crate::ffmpeg::PlannedArgs,
     sources: Vec<PathBuf>,
     duration_seconds: f64,
     timeout_seconds: u64,
@@ -307,8 +308,8 @@ struct Sidecar {
 fn number(value: f64) -> String {
     format!("{value:.9}")
 }
-fn push(args: &mut Vec<String>, items: &[&str]) {
-    args.extend(items.iter().map(|s| (*s).to_owned()));
+fn push(args: &mut crate::ffmpeg::PlannedArgs, items: &[&str]) {
+    args.options(items);
 }
 fn xml(value: &str) -> String {
     value
@@ -606,7 +607,7 @@ fn transparent(edit: &ValidatedEdit, frames: u64, label: &str) -> String {
 fn video_clip(
     edit: &ValidatedEdit,
     clip: &ValidatedVideoClip,
-    args: &mut Vec<String>,
+    args: &mut crate::ffmpeg::PlannedArgs,
     input: usize,
     lut_marker: Option<(&str, bool)>,
     label: &str,
@@ -636,18 +637,7 @@ fn video_clip(
     if clip.kind == MediaKind::Image {
         push(
             args,
-            &[
-                "-loop",
-                "1",
-                "-framerate",
-                &fps,
-                "-t",
-                &number(duration),
-                "-protocol_whitelist",
-                "file,pipe",
-                "-i",
-                source,
-            ],
+            &["-loop", "1", "-framerate", &fps, "-t", &number(duration)],
         );
     } else {
         // Seeking to a video keyframe can skip audio before that frame, even
@@ -661,13 +651,10 @@ fn video_clip(
             &[
                 "-t",
                 &number(duration * clip.speed + times.prefix + PICTURE_TAIL_SECONDS),
-                "-protocol_whitelist",
-                "file,pipe",
-                "-i",
-                source,
             ],
         );
     }
+    crate::ffmpeg::Input::file(Path::new(source))?.append_plan(args)?;
     // Output frames before the first picture of a stream that starts after
     // `source_in` are black: those whose source time is before it.
     let (origin, picture) = exact_origins(info);
@@ -787,7 +774,7 @@ fn concat(labels: &[String], video: bool, out: &str) -> String {
 }
 
 fn render_plan(edit: &ValidatedEdit, speeds: &SpeedFilters) -> Result<RenderPlan> {
-    let mut args = vec![
+    let mut args = crate::ffmpeg::PlannedArgs::new(vec![
         "-hide_banner".into(),
         "-nostdin".into(),
         "-loglevel".into(),
@@ -801,7 +788,7 @@ fn render_plan(edit: &ValidatedEdit, speeds: &SpeedFilters) -> Result<RenderPlan
         "-copyts".into(),
         "-filter_complex_threads".into(),
         "1".into(),
-    ];
+    ]);
     let mut sidecars = Vec::new();
     let lut_markers = edit
         .luts
@@ -919,17 +906,8 @@ fn render_plan(edit: &ValidatedEdit, speeds: &SpeedFilters) -> Result<RenderPlan
             if seek > 0.0 {
                 push(&mut args, &["-ss", &number(seek)]);
             }
-            push(
-                &mut args,
-                &[
-                    "-t",
-                    &number(duration * clip.speed + prefix),
-                    "-protocol_whitelist",
-                    "file,pipe",
-                    "-i",
-                    clip.source.to_str().context("source path is not UTF-8")?,
-                ],
-            );
+            push(&mut args, &["-t", &number(duration * clip.speed + prefix)]);
+            crate::ffmpeg::Input::file(&clip.source)?.append_plan(&mut args)?;
             let label = format!("x{t}_{c}");
             filters.push(audio_segment(
                 speeds,
@@ -1041,7 +1019,7 @@ fn render_plan(edit: &ValidatedEdit, speeds: &SpeedFilters) -> Result<RenderPlan
 // Sidecar text is inert data. Only generated placeholders enter FFmpeg filters.
 fn caption_args(
     edit: &ValidatedEdit,
-    args: &mut Vec<String>,
+    args: &mut crate::ffmpeg::PlannedArgs,
     mut input: usize,
     filters: &mut Vec<String>,
     initial_video: &str,
@@ -1061,17 +1039,8 @@ fn caption_args(
             filters.push(format!("[{video}]subtitles=filename={marker}[{next}]"));
             video = next;
         } else {
-            push(
-                args,
-                &[
-                    "-protocol_whitelist",
-                    "file,pipe",
-                    "-f",
-                    "webvtt",
-                    "-i",
-                    &marker,
-                ],
-            );
+            crate::ffmpeg::Input::sidecar(index, crate::ffmpeg::SidecarFormat::WebVtt)
+                .append_plan(args)?;
             soft.push((input, track.language.clone()));
             input += 1;
         }
@@ -1082,20 +1051,11 @@ fn caption_args(
             name: format!("chapters-{index}.txt"),
             text: captions::chapter_metadata(&edit.chapters, edit.duration()),
         });
+        crate::ffmpeg::Input::sidecar(index, crate::ffmpeg::SidecarFormat::Metadata)
+            .append_plan(args)?;
         push(
             args,
-            &[
-                "-protocol_whitelist",
-                "file,pipe",
-                "-f",
-                "ffmetadata",
-                "-i",
-                &format!("__SKYWRITE_SIDECAR_{index}__"),
-                "-map_metadata",
-                "-1",
-                "-map_chapters",
-                &input.to_string(),
-            ],
+            &["-map_metadata", "-1", "-map_chapters", &input.to_string()],
         );
         for (index, chapter) in edit.chapters.iter().enumerate() {
             push(
@@ -1136,7 +1096,7 @@ fn private_sidecars(plan: &RenderPlan) -> Result<(tempfile::TempDir, process::Cl
     Ok((dir, cleanup))
 }
 fn plan_args(plan: &RenderPlan, dir: &Path) -> Result<Vec<OsString>> {
-    let mut args = plan.args.clone();
+    let mut args = plan.args.arguments().to_vec();
     for (index, sidecar) in plan.sidecars.iter().enumerate() {
         let path = dir.join(&sidecar.name);
         let path = path
@@ -1154,6 +1114,7 @@ fn plan_args(plan: &RenderPlan, dir: &Path) -> Result<Vec<OsString>> {
             }
         }
     }
+    plan.args.canonicalize_inputs(&mut args)?;
     Ok(args.into_iter().map(OsString::from).collect())
 }
 /// Finish the output of an optional renderer with the same validated metadata.
@@ -1169,13 +1130,13 @@ pub fn mux_captions(
         overwrite || !output.exists(),
         "output already exists; pass --overwrite"
     );
-    let input = media::canonical_file(input)?;
+    let input = crate::ffmpeg::canonical_file(input)?;
     let info = media::probe_for_timing(&input)?;
     ensure!(
         info.has_video() && (info.duration - edit.duration()).abs() < 0.1 + 1.0 / edit.fps.value(),
         "mux input must be a video matching the validated output timeline duration"
     );
-    let mut args = vec![
+    let mut args = crate::ffmpeg::PlannedArgs::new(vec![
         "-hide_banner".into(),
         "-nostdin".into(),
         "-loglevel".into(),
@@ -1183,16 +1144,8 @@ pub fn mux_captions(
         "-y".into(),
         "-filter_complex_threads".into(),
         "1".into(),
-    ];
-    push(
-        &mut args,
-        &[
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-            input.to_str().context("input path must be UTF-8")?,
-        ],
-    );
+    ]);
+    crate::ffmpeg::Input::file(&input)?.append_plan(&mut args)?;
     let mut filters = Vec::new();
     let mut sidecars = Vec::new();
     let video = caption_args(edit, &mut args, 1, &mut filters, "0:v:0", &mut sidecars)?;
@@ -1256,8 +1209,7 @@ pub fn mux_captions(
     let (sidecars, _sidecar_cleanup) = private_sidecars(&plan)?;
     let mut args = plan_args(&plan, sidecars.path())?;
     *args.last_mut().context("missing output")? = temp.path().as_os_str().to_owned();
-    process::run(
-        "ffmpeg",
+    crate::ffmpeg::run(
         &args,
         Duration::from_secs(plan.timeout_seconds),
         4 * 1024 * 1024,
@@ -1309,8 +1261,7 @@ pub fn render(
     let (sidecars, _sidecar_cleanup) = private_sidecars(&plan)?;
     let mut args = plan_args(&plan, sidecars.path())?;
     *args.last_mut().context("missing output argument")? = temp.path().as_os_str().to_owned();
-    process::run(
-        "ffmpeg",
+    crate::ffmpeg::run(
         &args,
         Duration::from_secs(plan.timeout_seconds),
         4 * 1024 * 1024,
@@ -1342,6 +1293,7 @@ pub fn render(
         }
         None => (temp, None),
     };
+    let peak = peak_dbfs(temp.path())?;
     if overwrite {
         temp.persist(output).map_err(|e| e.error)?;
     } else {
@@ -1349,7 +1301,6 @@ pub fn render(
     }
     drop(rotation_cleanup);
     drop(cleanup);
-    let peak = peak_dbfs(output)?;
     if let Some(peak) = peak
         && peak >= -0.1
     {
@@ -1364,7 +1315,7 @@ pub fn render(
 
 /// Display-matrix rotation of the first video stream, when it is not zero.
 fn display_rotation(path: &Path) -> Result<Option<String>> {
-    let mut args = process::args(&[
+    let args = process::args(&[
         "-v",
         "error",
         "-select_streams",
@@ -1374,8 +1325,7 @@ fn display_rotation(path: &Path) -> Result<Option<String>> {
         "-of",
         "default=noprint_wrappers=1:nokey=1",
     ]);
-    args.push(path.as_os_str().to_owned());
-    let out = process::run("ffprobe", &args, Duration::from_secs(60), 64 * 1024)?;
+    let out = crate::ffmpeg::probe(&args, path, Duration::from_secs(60), 64 * 1024)?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(str::trim)
@@ -1399,8 +1349,7 @@ fn clear_display_rotation(
         if modern {
             args.extend(process::args(&["-display_rotation", "0"]));
         }
-        args.extend(process::args(&["-i"]));
-        args.push(path.as_os_str().to_owned());
+        crate::ffmpeg::Input::file(path)?.append(&mut args);
         args.extend(process::args(&[
             "-map",
             "0",
@@ -1414,7 +1363,7 @@ fn clear_display_rotation(
         }
         args.extend(process::args(&["-movflags", "+faststart", "-f", "mp4"]));
         args.push(cleared.path().as_os_str().to_owned());
-        process::run("ffmpeg", &args, Duration::from_secs(600), 4 * 1024 * 1024).map(|_| ())
+        crate::ffmpeg::run(&args, Duration::from_secs(600), 4 * 1024 * 1024).map(|_| ())
     };
     if attempt(true).is_err() {
         attempt(false)?;
@@ -1424,8 +1373,8 @@ fn clear_display_rotation(
 
 /// Sample peak of the decoded output audio in dBFS (None when silent or absent).
 fn peak_dbfs(path: &Path) -> Result<Option<f64>> {
-    let mut args = process::args(&["-hide_banner", "-nostdin", "-v", "info", "-i"]);
-    args.push(path.as_os_str().to_owned());
+    let mut args = process::args(&["-hide_banner", "-nostdin", "-v", "info"]);
+    crate::ffmpeg::Input::file(path)?.append(&mut args);
     args.extend(process::args(&[
         "-map",
         "0:a:0?",
@@ -1435,7 +1384,7 @@ fn peak_dbfs(path: &Path) -> Result<Option<f64>> {
         "null",
         "-",
     ]));
-    let out = process::run("ffmpeg", &args, Duration::from_secs(600), 4 * 1024 * 1024)?;
+    let out = crate::ffmpeg::run(&args, Duration::from_secs(600), 4 * 1024 * 1024)?;
     let log = String::from_utf8_lossy(&out.stderr);
     Ok(log
         .lines()
@@ -1449,6 +1398,7 @@ fn python_script(edit: &ValidatedEdit, speeds: &SpeedFilters) -> Result<String> 
     let literal = serde_json::to_string(&serde_json::to_string(&render_plan(edit, speeds)?)?)?;
     // The summary holds only fixed text and numbers; keep the comment one line.
     let stretcher = speeds.summary().replace(['\n', '\r'], " ");
+    let runner = crate::ffmpeg::python_runner();
     Ok(format!(
         r##"#!/usr/bin/env python3
 """Skywrite edit: Python standard library and FFmpeg only. Outputs H.264/AAC MP4.
@@ -1475,65 +1425,7 @@ def cancel(signum, frame):
     global CANCELLED
     CANCELLED = signum
 
-def run_ffmpeg(args):
-    child = None
-    group_owner = os.name == 'posix'
-    if group_owner and not all(hasattr(os, name) for name in ('waitid', 'WNOWAIT', 'WEXITED', 'WNOHANG', 'P_PID')):
-        raise RuntimeError('safe process-group ownership requires waitid(WNOWAIT) on this platform')
-    try:
-        child = subprocess.Popen(['ffmpeg', *args], stdin=subprocess.DEVNULL,
-                                 start_new_session=group_owner)
-        deadline = time.monotonic() + PLAN['timeout_seconds']
-        while True:
-            if CANCELLED is not None:
-                raise SystemExit(128 + CANCELLED)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(child.args, PLAN['timeout_seconds'])
-            if group_owner:
-                # Observe without reaping: the leader PID reserves the group
-                # identity until every group signal in finally has completed.
-                observed = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-                code = None if observed is None else (observed.si_status if observed.si_code == os.CLD_EXITED else -observed.si_status)
-            else:
-                # Windows Popen retains a process handle, not a recycled PGID.
-                code = child.poll()
-            if code is not None:
-                if CANCELLED is not None:
-                    raise SystemExit(128 + CANCELLED)
-                if code:
-                    raise subprocess.CalledProcessError(code, child.args)
-                return
-            time.sleep(min(0.01, remaining))
-    finally:
-        if child is not None:
-            # Descendants may still hold the output open after the leader exits.
-            # Complete group cleanup before unlinking/publishing private output.
-            def terminate(sig):
-                try:
-                    if group_owner:
-                        os.killpg(child.pid, sig)
-                    elif child.poll() is None:
-                        child.kill() if sig == getattr(signal, 'SIGKILL', None) else child.terminate()
-                except ProcessLookupError:
-                    pass
-                except PermissionError:
-                    # macOS reports EPERM, not ESRCH, for a group whose members
-                    # are all zombies, as the WNOWAIT-held leader is after exit.
-                    if not group_owner:
-                        raise
-            terminate(signal.SIGTERM)
-            if group_owner:
-                # Do not call poll/wait before the final group signal: either
-                # one can release the leader identity even after normal exit.
-                time.sleep(0.05)
-            else:
-                try:
-                    child.wait(timeout=0.5)
-                except subprocess.TimeoutExpired:
-                    pass
-            terminate(getattr(signal, 'SIGKILL', signal.SIGTERM))
-            child.wait()
+{runner}
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

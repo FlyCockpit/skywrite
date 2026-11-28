@@ -10,13 +10,8 @@ use std::time::Duration;
 
 /// The `ffmpeg -hide_banner -filters` listing of this FFmpeg build.
 pub fn ffmpeg_filters() -> Result<String> {
-    let out = crate::process::run(
-        "ffmpeg",
-        &crate::process::args(&["-hide_banner", "-filters"]),
-        Duration::from_secs(30),
-        1024 * 1024,
-    )
-    .context("could not list FFmpeg filters")?;
+    let out = crate::ffmpeg::query(crate::ffmpeg::Query::Filters)
+        .context("could not list FFmpeg filters")?;
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -25,146 +20,6 @@ pub fn has_filter(listing: &str, name: &str) -> bool {
     listing
         .lines()
         .any(|line| line.split_whitespace().nth(1) == Some(name))
-}
-
-/// These demuxers can follow playlists, manifests, scripts, session descriptions,
-/// or sidecar files. The file protocol whitelist alone cannot confine those
-/// references to the selected input, so they are not accepted as media sources.
-const REJECTED_DEMUXERS: &[&str] = &[
-    "hls",
-    "dash",
-    "imf",
-    "concat",
-    "webm_dash_manifest",
-    "mlv",
-    "sdp",
-    "rtsp",
-    "rtp",
-    "sap", // SAP announcements supply SDP descriptions of external RTP streams.
-    "avisynth",
-    "vapoursynth",
-    "dvdvideo",
-    "bluray",
-    "vobsub", // An IDX subtitle index automatically opens its SUB sidecar.
-];
-
-/// libavdevice inputs; FFmpeg before 7 lists them as ordinary demuxers.
-const INPUT_DEVICES: &[&str] = &[
-    "alsa",
-    "android_camera",
-    "avfoundation",
-    "bktr",
-    "decklink",
-    "dshow",
-    "fbdev",
-    "gdigrab",
-    "iec61883",
-    "jack",
-    "kmsgrab",
-    "lavfi",
-    "libcdio",
-    "libdc1394",
-    "openal",
-    "oss",
-    "pulse",
-    "sndio",
-    "video4linux2",
-    "v4l2",
-    "vfwcap",
-    "x11grab",
-    "xcbgrab",
-];
-
-fn rejected_container(name: &str) -> anyhow::Error {
-    anyhow::anyhow!(
-        "unsupported media container '{name}': playlist and manifest formats are not accepted as sources; use the underlying media files"
-    )
-}
-
-fn reject_external_reference_demuxer(format_name: &str) -> Result<()> {
-    for name in format_name.split(',') {
-        if REJECTED_DEMUXERS.contains(&name) {
-            return Err(rejected_container(name));
-        }
-    }
-    Ok(())
-}
-
-/// Parse `ffprobe -demuxers` into a `-format_whitelist` value: every file
-/// demuxer this FFmpeg build has, except devices and [`REJECTED_DEMUXERS`].
-/// FFmpeg enforces the whitelist after identifying the input and before its
-/// demuxer reads the header, and passes it on to nested demuxers, so a rejected
-/// playlist never opens the files it names.
-///
-/// FFmpeg 7+ prints a three-column flag legend ending in `---` and marks
-/// devices with `d`; FFmpeg 5.1–6.x prints two columns ending in `--` and does
-/// not mark devices, so the known input devices are also dropped by name.
-fn demuxer_whitelist(listing: &str) -> Option<String> {
-    let mut names = Vec::new();
-    for line in listing
-        .lines()
-        .skip_while(|line| {
-            let line = line.trim();
-            !(line.len() >= 2 && line.bytes().all(|b| b == b'-'))
-        })
-        .skip(1)
-    {
-        let mut tokens = line.split_whitespace();
-        let Some(flags) = tokens.next() else {
-            continue;
-        };
-        if !flags.contains('D') || !flags.chars().all(|c| matches!(c, 'D' | 'E' | 'd' | '.')) {
-            continue;
-        }
-        let mut device = flags.contains('d');
-        let mut name = tokens.next();
-        if name == Some("d") {
-            device = true;
-            name = tokens.next();
-        }
-        let Some(name) = name else {
-            continue;
-        };
-        if device {
-            continue;
-        }
-        names.extend(
-            name.split(',')
-                .filter(|part| {
-                    !part.is_empty()
-                        && !REJECTED_DEMUXERS.contains(part)
-                        && !INPUT_DEVICES.contains(part)
-                })
-                .map(str::to_owned),
-        );
-    }
-    (!names.is_empty()).then(|| names.join(","))
-}
-
-fn format_whitelist() -> Result<&'static str> {
-    static WHITELIST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    if let Some(list) = WHITELIST.get() {
-        return Ok(list);
-    }
-    let out = crate::process::run(
-        "ffprobe",
-        &crate::process::args(&["-hide_banner", "-demuxers"]),
-        Duration::from_secs(10),
-        1024 * 1024,
-    )?;
-    let list = demuxer_whitelist(&String::from_utf8_lossy(&out.stdout))
-        .context("ffprobe -demuxers listed no demuxers")?;
-    Ok(WHITELIST.get_or_init(|| list))
-}
-
-/// Name the demuxer FFmpeg refused because it is not on the whitelist.
-fn whitelist_refusal(error: &anyhow::Error) -> Option<String> {
-    let message = format!("{error:#}");
-    let at = message.find("Format not on whitelist")?;
-    let prefix = &message[..at];
-    let start = prefix.rfind('[')? + 1;
-    let name = prefix[start..].split(" @ ").next()?.trim();
-    (!name.is_empty()).then(|| name.to_owned())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,16 +101,11 @@ pub fn pixel_format_has_alpha(name: &str) -> Option<bool> {
     static FORMATS: std::sync::OnceLock<HashMap<String, bool>> = std::sync::OnceLock::new();
     FORMATS
         .get_or_init(|| {
-            crate::process::run(
-                "ffprobe",
-                &crate::process::args(&["-v", "error", "-show_pixel_formats", "-of", "json"]),
-                Duration::from_secs(30),
-                4 * 1024 * 1024,
-            )
-            .ok()
-            .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())
-            .map(|raw| pixel_format_alpha_flags(&raw))
-            .unwrap_or_default()
+            crate::ffmpeg::query(crate::ffmpeg::Query::PixelFormats)
+                .ok()
+                .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())
+                .map(|raw| pixel_format_alpha_flags(&raw))
+                .unwrap_or_default()
         })
         .get(name)
         .copied()
@@ -287,32 +137,20 @@ pub struct StillPixels {
 /// Decode a still once, bounded, to its alpha as a PGM image (opaque formats
 /// give 255 everywhere); `None` when it cannot be decoded.
 pub fn decode_still(path: &Path) -> Option<StillPixels> {
-    let formats = format_whitelist().ok()?;
-    let out = crate::process::run(
-        "ffmpeg",
-        &[
-            "-v".into(),
-            "error".into(),
-            "-protocol_whitelist".into(),
-            "file,pipe".into(),
-            "-format_whitelist".into(),
-            formats.into(),
-            "-i".into(),
-            path.as_os_str().to_owned(),
-            "-frames:v".into(),
-            "1".into(),
-            "-vf".into(),
-            "format=rgba,alphaextract".into(),
-            "-c:v".into(),
-            "pgm".into(),
-            "-f".into(),
-            "image2pipe".into(),
-            "-".into(),
-        ],
-        Duration::from_secs(30),
-        256 * 1024 * 1024,
-    )
-    .ok()?;
+    let mut args = crate::process::args(&["-v", "error"]);
+    crate::ffmpeg::Input::file(path).ok()?.append(&mut args);
+    args.extend(crate::process::args(&[
+        "-frames:v",
+        "1",
+        "-vf",
+        "format=rgba,alphaextract",
+        "-c:v",
+        "pgm",
+        "-f",
+        "image2pipe",
+        "-",
+    ]));
+    let out = crate::ffmpeg::run(&args, Duration::from_secs(30), 256 * 1024 * 1024).ok()?;
     parse_pgm_alpha(&out.stdout)
 }
 
@@ -345,56 +183,28 @@ fn parse_pgm_alpha(pgm: &[u8]) -> Option<StillPixels> {
     })
 }
 
-/// Accept regular local files; canonical absolute paths cannot become flags or URLs.
-pub fn canonical_file(path: &Path) -> Result<PathBuf> {
-    let meta =
-        std::fs::metadata(path).with_context(|| format!("reading media {}", path.display()))?;
-    if !meta.is_file() {
-        bail!(
-            "media input must be a regular local file: {}",
-            path.display()
-        );
-    }
-    path.canonicalize()
-        .with_context(|| format!("resolving {}", path.display()))
-}
+use crate::ffmpeg::canonical_file;
 pub fn probe(path: &Path) -> Result<MediaInfo> {
     let path = canonical_file(path)?;
-    let mut args = crate::process::args(&[
+    let args = crate::process::args(&[
         "-v",
         "error",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-format_whitelist",
-        format_whitelist()?,
         "-show_format",
         "-show_streams",
         "-of",
         "json",
     ]);
-    args.push(path.clone().into_os_string());
-    let out = crate::process::run("ffprobe", &args, Duration::from_secs(30), 8 * 1024 * 1024)
-        .map_err(|error| match whitelist_refusal(&error) {
-            Some(name) => rejected_container(&name),
+
+    let out = crate::ffmpeg::probe(&args, &path, Duration::from_secs(30), 8 * 1024 * 1024)
+        .map_err(|error| match crate::ffmpeg::whitelist_refusal(&error) {
+            Some(name) => crate::ffmpeg::rejected_container(&name),
             None => error,
         })?;
     let raw: Value =
         serde_json::from_slice(&out.stdout).context("ffprobe returned invalid JSON")?;
     let format = &raw["format"];
     let format_name = format["format_name"].as_str().unwrap_or("unknown");
-    reject_external_reference_demuxer(format_name)?;
-    // image2 expands printf-style patterns, so a file literally named
-    // `frame%03d.png` would decode other files than the one fingerprinted.
-    if format_name.split(',').any(|name| name == "image2")
-        && path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().contains('%'))
-    {
-        bail!(
-            "image file names containing '%' are not accepted, because FFmpeg reads them as numbered sequences; rename {}",
-            path.display()
-        );
-    }
+    crate::ffmpeg::reject_external_reference_demuxer(format_name)?;
     let streams = raw["streams"]
         .as_array()
         .context("ffprobe returned no streams")?
@@ -531,13 +341,9 @@ const HELD_PICTURE_PACKETS: u32 = 2000;
 pub fn picture_start_at_or_before(path: &Path, file_seconds: f64) -> Result<Option<f64>> {
     let path = canonical_file(path)?;
     let interval = format!("{file_seconds:.9}%+#{HELD_PICTURE_PACKETS}");
-    let mut args = crate::process::args(&[
+    let args = crate::process::args(&[
         "-v",
         "error",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-format_whitelist",
-        format_whitelist()?,
         "-select_streams",
         "v:0",
         "-read_intervals",
@@ -547,8 +353,8 @@ pub fn picture_start_at_or_before(path: &Path, file_seconds: f64) -> Result<Opti
         "-of",
         "csv=p=0",
     ]);
-    args.push(path.into_os_string());
-    let out = crate::process::run("ffprobe", &args, Duration::from_secs(60), 16 * 1024 * 1024)?;
+
+    let out = crate::ffmpeg::probe(&args, &path, Duration::from_secs(60), 16 * 1024 * 1024)?;
     let times = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| {
@@ -594,20 +400,12 @@ pub fn sample_frames(
             start + duration * (i as f64 + 0.5) / count as f64
         };
         let dest = output_dir.join(format!("frame-{i:03}.jpg"));
-        let mut args = crate::process::args(&[
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-n",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-        ]);
+        let mut args =
+            crate::process::args(&["-hide_banner", "-loglevel", "error", "-nostdin", "-n"]);
         if !info.format_name.split(',').any(|name| name == "mpegts") {
             args.splice(5..5, crate::process::args(&["-ss", &time.to_string()]));
         }
-        args.push(info.path.clone().into_os_string());
+        crate::ffmpeg::Input::file(&info.path)?.append(&mut args);
         if info.format_name.split(',').any(|name| name == "mpegts") {
             args.extend(crate::process::args(&["-ss", &time.to_string()]));
         }
@@ -622,7 +420,7 @@ pub fn sample_frames(
             "4",
         ]));
         args.push(dest.clone().into_os_string());
-        crate::process::run("ffmpeg", &args, Duration::from_secs(60), 1024 * 1024)?;
+        crate::ffmpeg::run(&args, Duration::from_secs(60), 1024 * 1024)?;
         if !dest.is_file() {
             bail!("no frame decoded at {time}s");
         }
@@ -689,11 +487,8 @@ fn extract_audio_inner(info: &MediaInfo, output: &Path, start: f64, duration: f6
         "-start_at_zero",
         "-ss",
         &start.to_string(),
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
     ]);
-    args.push(info.path.clone().into_os_string());
+    crate::ffmpeg::Input::file(&info.path)?.append(&mut args);
     args.extend(crate::process::args(&[
         "-map",
         "0:a:0",
@@ -710,7 +505,7 @@ fn extract_audio_inner(info: &MediaInfo, output: &Path, start: f64, duration: f6
         "pcm_s16le",
     ]));
     args.push(output.into());
-    crate::process::run("ffmpeg", &args, Duration::from_secs(120), 1024 * 1024)?;
+    crate::ffmpeg::run(&args, Duration::from_secs(120), 1024 * 1024)?;
     Ok(())
 }
 
@@ -972,76 +767,6 @@ mod extract_tests {
                     .contains("start must be finite")
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod demuxer_tests {
-    use super::*;
-
-    #[test]
-    fn external_reference_demuxers_are_rejected_in_any_component() {
-        for format_name in ["hls", "wav,concat", "concat,wav", "wav,concat,mp3"] {
-            let error = reject_external_reference_demuxer(format_name)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("unsupported media container"), "{error}");
-            assert!(error.contains("use the underlying media files"), "{error}");
-        }
-        for name in REJECTED_DEMUXERS {
-            let error = reject_external_reference_demuxer(name)
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains(&format!("'{name}'")), "{error}");
-        }
-        for format_name in [
-            "mov,mp4,m4a,3gp,3g2,mj2",
-            "matroska,webm",
-            "wav",
-            "mp3",
-            "flac",
-            "ogg",
-            "mpegts",
-            "avi",
-            "image2",
-            "png_pipe",
-            "jpeg_pipe",
-            "webp_pipe",
-            "gif",
-        ] {
-            reject_external_reference_demuxer(format_name).unwrap();
-        }
-    }
-
-    #[test]
-    fn whitelist_keeps_file_demuxers_and_drops_devices_and_rejected_formats() {
-        let listing = "Formats:\n D.. = Demuxing supported\n .E. = Muxing supported\n ..d = Is a device\n ---\n D   3dostr          3DO STR\n D d alsa            ALSA audio input\n D   concat          Virtual concatenation script\n D   dash            Dynamic Adaptive Streaming over HTTP\n D   hls             Apple HTTP Live Streaming\n D   image2          image2 sequence\n D d lavfi           Libavfilter virtual input device\n D   matroska,webm   Matroska / WebM\n D   mov,mp4,m4a,3gp,3g2,mj2 QuickTime / MOV\n D   wav             WAV / WAVE (Waveform Audio)\n";
-        let list = demuxer_whitelist(listing).unwrap();
-        assert_eq!(
-            list,
-            "3dostr,image2,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,wav"
-        );
-        // Older listings have two flag columns and no device column.
-        assert_eq!(
-            demuxer_whitelist(" ---\n D  dash  DASH\n D  data  raw data\n DE wav   WAV\n").unwrap(),
-            "data,wav"
-        );
-        assert!(demuxer_whitelist("no table").is_none());
-        // FFmpeg 5.1-6.x: two flag columns, `--` separator, unmarked devices.
-        let legacy = "File formats:\n D. = Demuxing supported\n .E = Muxing supported\n --\n D  3dostr          3DO STR\n D  alsa            ALSA audio input\n D  hls             Apple HTTP Live Streaming\n D  lavfi           Libavfilter virtual input device\n D  matroska,webm   Matroska / WebM\n DE wav             WAV / WAVE\n D  video4linux2,v4l2 Video4Linux2 device grab\n";
-        assert_eq!(
-            demuxer_whitelist(legacy).unwrap(),
-            "3dostr,matroska,webm,wav"
-        );
-    }
-
-    #[test]
-    fn whitelist_refusal_names_the_demuxer() {
-        let error = anyhow::anyhow!(
-            "ffprobe exited with exit status: 1: [hls @ 0x5b66f101c840] Format not on whitelist '3dostr,wav'"
-        );
-        assert_eq!(whitelist_refusal(&error).as_deref(), Some("hls"));
-        assert!(whitelist_refusal(&anyhow::anyhow!("ffprobe exited: Invalid data")).is_none());
     }
 }
 

@@ -294,7 +294,7 @@ fn media_sha256_settled(
     cache_override: Option<&Path>,
     settle: std::time::Duration,
 ) -> Result<(String, bool)> {
-    let path = crate::media::canonical_file(path)?;
+    let path = crate::ffmpeg::canonical_file(path)?;
     let before = stat_identity(&path, &std::fs::metadata(&path)?)?;
     let entry_path = cache_root(cache_override).ok().and_then(|root| {
         let key =

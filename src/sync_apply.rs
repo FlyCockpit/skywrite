@@ -309,7 +309,7 @@ pub fn apply(args: &ApplyArgs) -> Result<Value> {
         } else {
             sync_dir.join(p)
         };
-        crate::media::canonical_file(&path).with_context(|| {
+        crate::ffmpeg::canonical_file(&path).with_context(|| {
             format!(
                 "sync result names {}, which is not a readable file here; sync the media files themselves",
                 p.display()
@@ -602,11 +602,10 @@ pub fn apply(args: &ApplyArgs) -> Result<Value> {
 fn reference_excerpt(reference: &Path, lo: f64, hi: f64, output: &Path) -> Result<()> {
     let args: Vec<std::ffi::OsString> = [
         "-nostdin", "-v", "error", "-threads", "1", "-copyts", "-start_at_zero",
-        "-protocol_whitelist", "file,pipe", "-i",
     ]
     .into_iter()
     .map(Into::into)
-    .chain([reference.as_os_str().to_owned()])
+    .chain(crate::ffmpeg::Input::file(reference)?.into_args())
     .chain(
         [
             "-map".to_string(),
@@ -624,12 +623,7 @@ fn reference_excerpt(reference: &Path, lo: f64, hi: f64, output: &Path) -> Resul
     )
     .chain([output.as_os_str().to_owned()])
     .collect();
-    crate::process::run(
-        "ffmpeg",
-        &args,
-        std::time::Duration::from_secs(900),
-        1 << 20,
-    )?;
+    crate::ffmpeg::run(&args, std::time::Duration::from_secs(900), 1 << 20)?;
     Ok(())
 }
 /// Render each placed clip alone, sync the render against the reference and

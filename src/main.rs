@@ -590,12 +590,23 @@ fn execute(command: Command) -> Result<Value> {
                 ("hyperframes", "--version"),
                 ("node", "--version"),
             ] {
-                let result = skywrite::process::run(
-                    tool,
-                    &skywrite::process::args(&[flag]),
-                    Duration::from_secs(15),
-                    256 * 1024,
-                );
+                let result = match tool {
+                    "ffmpeg" => skywrite::ffmpeg::query(skywrite::ffmpeg::Query::FfmpegVersion),
+                    "ffprobe" => skywrite::ffmpeg::query(skywrite::ffmpeg::Query::FfprobeVersion),
+                    "hyperframes" => skywrite::process::run(
+                        "hyperframes",
+                        &skywrite::process::args(&[flag]),
+                        Duration::from_secs(15),
+                        256 * 1024,
+                    ),
+                    "node" => skywrite::process::run(
+                        "node",
+                        &skywrite::process::args(&[flag]),
+                        Duration::from_secs(15),
+                        256 * 1024,
+                    ),
+                    _ => unreachable!("fixed doctor tools"),
+                };
                 tools.insert(tool.to_owned(),match result {Ok(out)=>json!({"available":true,"version":String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("")}),Err(error)=>json!({"available":false,"reason":error.to_string()})});
             }
             let (providers, network_checked) = provider_health();
@@ -1067,12 +1078,12 @@ fn suggest(
     let mut dependencies = Vec::new();
     let allowed_captions = transcripts
         .iter()
-        .map(|p| skywrite::media::canonical_file(p))
+        .map(|p| skywrite::ffmpeg::canonical_file(p))
         .collect::<Result<std::collections::HashSet<_>>>()?;
     for (file, bytes) in analyses.iter().zip(&admitted) {
         let report: skywrite::analysis::Analysis = serde_json::from_slice(bytes)
             .with_context(|| format!("invalid analysis JSON in {}", file.display()))?;
-        allowed.insert(skywrite::media::canonical_file(&report.media.path)?);
+        allowed.insert(skywrite::ffmpeg::canonical_file(&report.media.path)?);
         dependencies.extend(
             report
                 .frames
@@ -1141,7 +1152,7 @@ fn suggest(
         let path = Path::new(source);
         if !path.is_absolute()
             || !(if caption { &allowed_captions } else { &allowed })
-                .contains(&skywrite::media::canonical_file(path)?)
+                .contains(&skywrite::ffmpeg::canonical_file(path)?)
         {
             bail!("suggested edit references a source outside the provided analyses/transcripts");
         }

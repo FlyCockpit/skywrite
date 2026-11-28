@@ -1583,15 +1583,12 @@ fn video_with_api(
         "-nostdin",
         "-loglevel",
         "error",
-        "-protocol_whitelist",
-        "file,pipe",
         "-ss",
         &format!("{:.6}", args.start),
         "-t",
         &format!("{:.6}", args.duration),
-        "-i",
     ]);
-    command.push(info.path.clone().into_os_string());
+    crate::ffmpeg::Input::file(&info.path)?.append(&mut command);
     command.extend(crate::process::args(&[
         "-map",
         "0:v:0",
@@ -1610,7 +1607,7 @@ fn video_with_api(
         "+faststart",
     ]));
     command.push(clip.clone().into_os_string());
-    crate::process::run("ffmpeg", &command, Duration::from_secs(600), 1024 * 1024)?;
+    crate::ffmpeg::run(&command, Duration::from_secs(600), 1024 * 1024)?;
     let size = std::fs::metadata(&clip)?.len();
     ensure!(
         size <= MAX_VIDEO_BYTES,

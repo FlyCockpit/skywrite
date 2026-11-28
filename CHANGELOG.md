@@ -6,6 +6,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## 1.0.0 - Unreleased
 
+### Fixed
+
+- Route every FFmpeg/ffprobe file input through a shared builder that canonicalizes its path and applies the file/pipe protocol whitelist and playlist/manifest demuxer restrictions, including low-level decode paths and exported FFmpeg scripts. Capture devices and internal synthetic inputs remain explicit. Complete render peak measurement on the private output before publication. Add regression tests for bypasses and playlists that reference HTTP URLs or other local files.
+
 ### Added
 
 - First public release of Skywrite, licensed under MIT, copyright 2026 FlyCockpit LLC.

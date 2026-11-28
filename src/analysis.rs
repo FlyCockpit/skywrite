@@ -216,7 +216,7 @@ pub fn attach_transcripts_with_identities(
     let mut hashes = std::collections::HashMap::new();
     for analysis in analyses.iter() {
         analyzed_range(analysis)?;
-        let source = crate::media::canonical_file(&analysis.media.path)?;
+        let source = crate::ffmpeg::canonical_file(&analysis.media.path)?;
         let hash = match hashes.get(&source) {
             Some(hash) => String::clone(hash),
             None => {
@@ -337,7 +337,7 @@ fn suggestion_context_inner(
     let mut total = 2usize;
     for (index, analysis) in analyses.iter().enumerate() {
         analyzed_range(analysis)?;
-        let source = crate::media::canonical_file(&analysis.media.path)?;
+        let source = crate::ffmpeg::canonical_file(&analysis.media.path)?;
         let known = identities
             .and_then(|identities| identities.0.get(index))
             .filter(|(known, _)| *known == source)
@@ -426,7 +426,7 @@ pub fn dialogue_cut_warnings(
         let Some(transcript) = &analysis.transcript else {
             continue;
         };
-        let source = crate::media::canonical_file(&analysis.media.path)?;
+        let source = crate::ffmpeg::canonical_file(&analysis.media.path)?;
         let (start, end) = analyzed_range(analysis)?;
         let words = transcript.words_in_range(start, end, MAX_CONTEXT_WORDS)?;
         for span in spans.iter().filter(|span| span.source == source) {

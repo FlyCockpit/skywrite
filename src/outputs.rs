@@ -161,7 +161,7 @@ fn digest(bytes: &[u8]) -> String {
         .collect()
 }
 fn prepare(file: &Path, name: Option<&str>, prefix: &str) -> Result<Plan> {
-    let source = crate::media::canonical_file(file)?;
+    let source = crate::ffmpeg::canonical_file(file)?;
     let original_name = source
         .file_name()
         .and_then(|n| n.to_str())

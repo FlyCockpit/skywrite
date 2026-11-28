@@ -18,6 +18,8 @@ const PROTECTED_TARGETS: &[&str] = &[
     "source_trust",
     "input_preservation",
     "demuxer_allowlist",
+    "ffmpeg_input_policy",
+    "ffmpeg_source_boundary",
     "generated_media_validation",
 ];
 

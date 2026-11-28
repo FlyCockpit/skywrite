@@ -14,6 +14,42 @@ checks that the crate still compiles with the minimum supported Rust version
 runtime test matrix. None of this claims production readiness or actual Final
 Cut/Resolve import.
 
+## FFmpeg input security
+
+Every FFmpeg/ffprobe file input is built through a shared boundary that
+canonicalizes its path and attaches `-protocol_whitelist file,pipe` and the
+demuxer whitelist before the input is opened. The demuxer policy rejects
+playlists, manifests and other formats that can open secondary files, including
+HLS, DASH, IMF and ffconcat. Applying only the protocol whitelist would still
+allow an embedded reference to another local file. Capture backends and internal
+synthetic inputs have explicit input types instead of being treated as paths.
+Exported FFmpeg scripts apply the same policy at execution time.
+Input paths containing `%` are refused to prevent FFmpeg from expanding a
+literal filename into a numbered image sequence; rename the file or directory.
+Output filenames may contain `%`: render peak measurement completes on the
+private temporary file before publication. Rename such an output before using
+it as a media input.
+
+Regression tests exercise the low-level boundary as well as normal commands:
+valid synthetic local media must decode, while concat/HLS sources referencing
+an owned loopback HTTP URL or valid media outside the fixture project must fail.
+An HTTP listener checks that refusal happens without a secondary network
+request. A source scan guards against adding direct FFmpeg/ffprobe invocations
+that bypass the shared boundary.
+
+Checked on Linux on 2026-11-28 with FFmpeg/ffprobe 8.0.1-3ubuntu2: all four
+`ffmpeg_input_policy` regressions and both `ffmpeg_source_boundary` checks
+passed. Concat and HLS rejection caused zero opens of the valid secondary
+local media (Linux inotify) and zero connections to the loopback HTTP trap.
+Native and exported Python renders accepted the normal synthetic source and
+private caption/chapter inputs, then refused the same source path after its
+contents were replaced with HLS, with zero secondary HTTP connections.
+
+These restrictions do not confine explicitly selected media to the project
+directory. Edit/import files remain trusted instructions; explicit external
+sources are reported in `external_sources`. Keep FFmpeg updated: its own parser
+and decoder security is outside the scope of these argument restrictions.
+
 ## Live provider checks
 
 During development, live behavior was checked with explicit, spending-capped

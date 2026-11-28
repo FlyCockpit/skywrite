@@ -1,5 +1,5 @@
 //! Offline caption conversion and output-timeline metadata. No ASR or network calls.
-use crate::{io, media, transcript::Transcript};
+use crate::{io, transcript::Transcript};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -338,7 +338,7 @@ pub(crate) fn load_tracks(
                 .map(|p| {
                     let path = base.join(p);
                     io::check_plain_file(&path)?;
-                    media::canonical_file(&path)
+                    crate::ffmpeg::canonical_file(&path)
                 })
                 .collect::<Result<Vec<_>>>()?;
             let (cues, inputs) = derive(&paths)?;
@@ -363,7 +363,7 @@ pub(crate) fn load_tracks(
             .context("a caption track needs a source file or from_transcripts")?;
         let source = base.join(source);
         io::check_plain_file(&source)?;
-        let source = media::canonical_file(&source)?;
+        let source = crate::ffmpeg::canonical_file(&source)?;
         let bytes =
             io::read_files_bounded(std::slice::from_ref(&source), 8 * 1024 * 1024)?.remove(0);
         let mut inputs = Vec::new();

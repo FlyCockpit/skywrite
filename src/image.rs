@@ -80,7 +80,7 @@ pub fn render(options: &RenderImage<'_>) -> Result<Value> {
     if options.quality.is_some_and(|q| q > 100) {
         bail!("image quality must be between 0 and 100");
     }
-    let source = crate::media::canonical_file(options.file)?;
+    let source = crate::ffmpeg::canonical_file(options.file)?;
     let bytes = read_local(&source, MAX_TEMPLATE_BYTES)?;
     protect_output(
         options.output,
@@ -193,7 +193,7 @@ fn native(options: &RenderImage<'_>, source: &Path, bytes: &[u8], format: &str) 
         ))
         .context("registering embedded Geist font")?;
     for path in options.fonts {
-        let path = crate::media::canonical_file(Path::new(path))?;
+        let path = crate::ffmpeg::canonical_file(Path::new(path))?;
         let data = read_local(&path, MAX_RESOURCE_BYTES)?;
         resources.bytes += data.len();
         if resources.bytes > 32 * 1024 * 1024 {
@@ -278,7 +278,7 @@ fn resolve_nodes(
             if resources.images >= 64 {
                 bail!("too many image resources");
             }
-            let path = crate::media::canonical_file(&base.join(src.as_ref()))?;
+            let path = crate::ffmpeg::canonical_file(&base.join(src.as_ref()))?;
             let data = read_local(&path, MAX_RESOURCE_BYTES)?;
             resources.bytes += data.len();
             if resources.bytes > 32 * 1024 * 1024 {

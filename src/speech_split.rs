@@ -593,9 +593,9 @@ fn join_sections(
     std::fs::write(&raw, &joined)?;
     let mp3 = temp.path().join("joined.mp3");
     let mut args = crate::process::args(&[
-        "-v", "error", "-nostdin", "-y", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i",
+        "-v", "error", "-nostdin", "-y", "-f", "s16le", "-ar", "48000", "-ac", "1",
     ]);
-    args.push(raw.into_os_string());
+    crate::ffmpeg::Input::file(&raw)?.append(&mut args);
     // LAME's gapless header lets FFmpeg decode back to exact section offsets.
     args.extend(crate::process::args(&[
         "-c:a",
@@ -604,7 +604,7 @@ fn join_sections(
         "160k",
     ]));
     args.push(mp3.clone().into_os_string());
-    crate::process::run("ffmpeg", &args, Duration::from_secs(600), 1024 * 1024)
+    crate::ffmpeg::run(&args, Duration::from_secs(600), 1024 * 1024)
         .context("joining narration sections")?;
     let (usage, requests) = section_billing(&results)?;
     split_info["sections"] = json!(timing);
@@ -635,22 +635,13 @@ fn section_billing(results: &[Value]) -> Result<(Value, usize)> {
 
 /// Decodes one section to 48 kHz mono PCM16 for sample-exact joining.
 fn decode(source: &Path, raw: &Path) -> Result<Vec<u8>> {
-    let mut args = crate::process::args(&[
-        "-v",
-        "error",
-        "-nostdin",
-        "-xerror",
-        "-y",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
-    ]);
-    args.push(source.as_os_str().to_owned());
+    let mut args = crate::process::args(&["-v", "error", "-nostdin", "-xerror", "-y"]);
+    crate::ffmpeg::Input::file(source)?.append(&mut args);
     args.extend(crate::process::args(&[
         "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le",
     ]));
     args.push(raw.as_os_str().to_owned());
-    crate::process::run("ffmpeg", &args, Duration::from_secs(180), 1024 * 1024)
+    crate::ffmpeg::run(&args, Duration::from_secs(180), 1024 * 1024)
         .context("decoding narration section")?;
     let bytes = std::fs::read(raw)?;
     if bytes.is_empty() {

@@ -56,7 +56,7 @@ fn text_check(text: &str, max: usize, what: &str) -> Result<()> {
 pub fn speech(args: SpeechArgs) -> Result<Value> {
     let mut refs = Vec::new();
     let text = if let Some(path) = &args.file {
-        let path = crate::media::canonical_file(path)?;
+        let path = crate::ffmpeg::canonical_file(path)?;
         let bytes =
             crate::generation::read_bounded_file(&path, crate::speech_split::MAX_SCRIPT_BYTES)?;
         let hash = crate::digest::bytes_sha256(&bytes);
@@ -360,11 +360,8 @@ pub(crate) fn validate_audio(path: &Path, mime: &str) -> Result<()> {
         "explode",
         "-threads",
         "1",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
     ]);
-    args.push(path.as_os_str().to_owned());
+    crate::ffmpeg::Input::file(path)?.append(&mut args);
     args.extend(crate::process::args(&[
         "-map",
         "0:a:0",
@@ -376,7 +373,7 @@ pub(crate) fn validate_audio(path: &Path, mime: &str) -> Result<()> {
         "null",
         "-",
     ]));
-    let result = crate::process::run("ffmpeg", &args, Duration::from_secs(180), 1024 * 1024)
+    let result = crate::ffmpeg::run(&args, Duration::from_secs(180), 1024 * 1024)
         .context("generated audio failed decode validation")?;
     let samples = String::from_utf8_lossy(&result.stderr)
         .lines()

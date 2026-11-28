@@ -3,6 +3,7 @@ pub mod audio_sync;
 pub mod cache;
 pub mod digest;
 pub mod export;
+pub mod ffmpeg;
 pub mod fonts;
 pub mod image;
 pub mod io;

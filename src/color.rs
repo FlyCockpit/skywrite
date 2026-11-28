@@ -31,11 +31,9 @@ const PRIMER_PACK: [u8; 14] = [
 
 /// Inspect-time color report for every video stream.
 pub fn report(path: &Path, format_name: &str) -> Result<Value> {
-    let mut args = crate::process::args(&[
+    let args = crate::process::args(&[
         "-v",
         "error",
-        "-protocol_whitelist",
-        "file,pipe",
         "-select_streams",
         "v",
         "-show_entries",
@@ -43,8 +41,8 @@ pub fn report(path: &Path, format_name: &str) -> Result<Value> {
         "-of",
         "json",
     ]);
-    args.push(path.as_os_str().to_owned());
-    let out = crate::process::run("ffprobe", &args, Duration::from_secs(30), 4 * 1024 * 1024)?;
+
+    let out = crate::ffmpeg::probe(&args, path, Duration::from_secs(30), 4 * 1024 * 1024)?;
     let raw: Value =
         serde_json::from_slice(&out.stdout).context("ffprobe returned invalid JSON")?;
     let streams = raw["streams"]

@@ -463,11 +463,8 @@ fn validate_generated_media(path: &Path, media_type: &str) -> Result<()> {
         "explode",
         "-threads",
         "1",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
     ]);
-    args.push(path.as_os_str().to_owned());
+    crate::ffmpeg::Input::file(path)?.append(&mut args);
     args.extend(crate::process::args(&["-map", "0:v:0"]));
     if video {
         args.extend(crate::process::args(&["-map", "0:a:0?"]));
@@ -482,8 +479,7 @@ fn validate_generated_media(path: &Path, media_type: &str) -> Result<()> {
         "null",
         "-",
     ]));
-    let decoded = crate::process::run(
-        "ffmpeg",
+    let decoded = crate::ffmpeg::run(
         &args,
         Duration::from_secs(if video { 180 } else { 30 }),
         1024 * 1024,
@@ -1633,19 +1629,11 @@ fn publish(dir: &Path, job: &Job, output: &Path, overwrite: bool) -> Result<()> 
     if same {
         fs::copy(&source, temp.path())?;
     } else {
-        let mut args = crate::process::args(&[
-            "-v",
-            "error",
-            "-nostdin",
-            "-y",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-        ]);
-        args.push(source.into_os_string());
+        let mut args = crate::process::args(&["-v", "error", "-nostdin", "-y"]);
+        crate::ffmpeg::Input::file(&source)?.append(&mut args);
         args.extend(crate::process::args(&["-frames:v", "1"]));
         args.push(temp.path().as_os_str().to_owned());
-        crate::process::run("ffmpeg", &args, Duration::from_secs(60), 1024 * 1024)?;
+        crate::ffmpeg::run(&args, Duration::from_secs(60), 1024 * 1024)?;
     }
     temp.as_file().sync_all()?;
     if overwrite {
@@ -2062,7 +2050,7 @@ fn upscale_source(args: &VideoUpscaleArgs) -> Result<(String, Vec<Value>)> {
     };
     crate::public_access::validate_public_url(&url::Url::parse(&url)?)?;
     if let Some(input) = &args.input {
-        let path = crate::media::canonical_file(input)?;
+        let path = crate::ffmpeg::canonical_file(input)?;
         let info = crate::media::probe(&path)?;
         if !info.has_video() {
             bail!("local source must contain video");
@@ -2080,7 +2068,7 @@ fn resize_image(input: &Path, output: &Path, factor: f64, overwrite: bool) -> Re
     if !factor.is_finite() || !(1.0..=8.0).contains(&factor) {
         bail!("local image scale must be between 1 and 8");
     }
-    let input = crate::media::canonical_file(input)?;
+    let input = crate::ffmpeg::canonical_file(input)?;
     let (bytes, _) = image_bytes(&input)?;
     let size = imagesize::blob_size(&bytes)?;
     let width = (size.width as f64 * factor).round() as u64;
@@ -2107,19 +2095,11 @@ fn resize_image(input: &Path, output: &Path, factor: f64, overwrite: bool) -> Re
         .suffix(&format!(".{ext}"))
         .tempfile_in(parent)?;
     let filter = format!("scale={width}:{height}:flags=lanczos");
-    let mut args = crate::process::args(&[
-        "-v",
-        "error",
-        "-nostdin",
-        "-y",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
-    ]);
-    args.push(input.clone().into_os_string());
+    let mut args = crate::process::args(&["-v", "error", "-nostdin", "-y"]);
+    crate::ffmpeg::Input::file(&input)?.append(&mut args);
     args.extend(crate::process::args(&["-vf", &filter, "-frames:v", "1"]));
     args.push(temp.path().as_os_str().to_owned());
-    crate::process::run("ffmpeg", &args, Duration::from_secs(60), 1024 * 1024)?;
+    crate::ffmpeg::run(&args, Duration::from_secs(60), 1024 * 1024)?;
     temp.as_file().sync_all()?;
     if overwrite {
         temp.persist(output).map_err(|e| e.error)?;
@@ -2489,17 +2469,8 @@ fn publish_audio(source: &Path, output: &Path, extension: &str, overwrite: bool)
     if source.extension().and_then(|v| v.to_str()) == Some(extension) {
         fs::copy(source, temp.path())?;
     } else {
-        let mut args = crate::process::args(&[
-            "-v",
-            "error",
-            "-nostdin",
-            "-xerror",
-            "-y",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-        ]);
-        args.push(source.as_os_str().to_owned());
+        let mut args = crate::process::args(&["-v", "error", "-nostdin", "-xerror", "-y"]);
+        crate::ffmpeg::Input::file(source)?.append(&mut args);
         args.extend(crate::process::args(&["-map", "0:a:0", "-vn"]));
         if extension == "wav" {
             args.extend(crate::process::args(&[
@@ -2512,7 +2483,7 @@ fn publish_audio(source: &Path, output: &Path, extension: &str, overwrite: bool)
             ]));
         }
         args.push(temp.path().as_os_str().to_owned());
-        crate::process::run("ffmpeg", &args, Duration::from_secs(180), 1024 * 1024)?;
+        crate::ffmpeg::run(&args, Duration::from_secs(180), 1024 * 1024)?;
     }
     if temp.as_file().metadata()?.len() > MAX_PUBLISHED_AUDIO {
         bail!("published audio exceeds 768 MiB");
@@ -3222,6 +3193,15 @@ mod tests {
                 }
             }
         }
+        // The shared input builder queries the installed demuxers before
+        // starting the conversion shim. Keep the selected FFprobe available
+        // while isolating FFmpeg so the signal still interrupts conversion.
+        let ffprobe = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|directory| directory.join("ffprobe"))
+            .find(|candidate| candidate.is_file())
+            .expect("FFprobe is required for publication tests")
+            .canonicalize()
+            .unwrap();
         for kind in ["image", "audio"] {
             for signal in [libc::SIGINT, libc::SIGTERM] {
                 let root = tempfile::tempdir().unwrap();
@@ -3234,6 +3214,7 @@ mod tests {
                 )
                 .unwrap();
                 fs::set_permissions(&ffmpeg, fs::Permissions::from_mode(0o700)).unwrap();
+                std::os::unix::fs::symlink(&ffprobe, bin.join("ffprobe")).unwrap();
                 let outputs = root.path().join("outputs");
                 fs::create_dir(&outputs).unwrap();
                 fs::write(outputs.join("keep.txt"), b"keep").unwrap();

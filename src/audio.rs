@@ -148,13 +148,9 @@ fn base_args() -> Vec<OsString> {
         "1",
     ])
 }
-fn input(args: &mut Vec<OsString>, path: &Path) {
-    args.extend(crate::process::args(&[
-        "-protocol_whitelist",
-        "file,pipe",
-        "-i",
-    ]));
-    args.push(path.as_os_str().to_owned());
+fn input(args: &mut Vec<OsString>, path: &Path) -> Result<()> {
+    crate::ffmpeg::Input::file(path)?.append(args);
+    Ok(())
 }
 fn wav_output(args: &mut Vec<OsString>, path: &Path) {
     args.extend(crate::process::args(&[
@@ -180,16 +176,11 @@ fn run(args: &[OsString], deadline: Instant) -> Result<std::process::Output> {
     let left = deadline
         .checked_duration_since(Instant::now())
         .context("audio finishing deadline exceeded")?;
-    crate::process::run(
-        "ffmpeg",
-        args,
-        left.min(Duration::from_secs(600)),
-        1024 * 1024,
-    )
+    crate::ffmpeg::run(args, left.min(Duration::from_secs(600)), 1024 * 1024)
 }
 fn filter_file(source: &Path, output: &Path, filter: &str, deadline: Instant) -> Result<()> {
     let mut args = base_args();
-    input(&mut args, source);
+    input(&mut args, source)?;
     args.extend(crate::process::args(&[
         "-map",
         "0:a:0",
@@ -234,7 +225,7 @@ fn loop_file(
     };
     let mut args = base_args();
     for _ in 0..repetitions {
-        input(&mut args, source);
+        input(&mut args, source)?;
     }
     let mut graph = String::new();
     if crossfade_samples == 0 {
@@ -327,7 +318,7 @@ pub(crate) fn loudness_stats(
 ) -> Result<Value> {
     let mut args = base_args();
     args.extend(crate::process::args(&["-loglevel", "info"]));
-    input(&mut args, path);
+    input(&mut args, path)?;
     args.extend(crate::process::args(&[
         "-map",
         "0:a:0",
@@ -354,7 +345,7 @@ pub(crate) fn loudness_stats(
 fn levels(source: &Path, filter: &str, deadline: Instant) -> Result<(Option<f64>, Option<f64>)> {
     let mut args = base_args();
     args.extend(crate::process::args(&["-loglevel", "info"]));
-    input(&mut args, source);
+    input(&mut args, source)?;
     args.extend(crate::process::args(&[
         "-map",
         "0:a:0",
@@ -483,10 +474,10 @@ pub fn execute(command: AudioCommand) -> Result<Value> {
     if !matches!(extension.as_str(), "wav" | "mp3") {
         bail!("audio output requires .wav or .mp3");
     }
-    let source = crate::media::canonical_file(&options.input)?;
+    let source = crate::ffmpeg::canonical_file(&options.input)?;
     let mut consumed = vec![source.clone()];
     if let Some(side) = &options.sidechain {
-        let side = crate::media::canonical_file(side)?;
+        let side = crate::ffmpeg::canonical_file(side)?;
         consumed.push(side.clone());
         options.sidechain = Some(side);
     }
@@ -623,8 +614,8 @@ pub fn execute(command: AudioCommand) -> Result<Value> {
     if let Some(sidechain) = &options.sidechain {
         let ducked = workspace.path().join("ducked.wav");
         let mut args = base_args();
-        input(&mut args, &current);
-        input(&mut args, sidechain);
+        input(&mut args, &current)?;
+        input(&mut args, sidechain)?;
         // A short narration must never shorten the music. sidechaincompress
         // output depends on how its inputs are split into frames, which on
         // FFmpeg 7.0+ varies with thread timing; fixed 1024-sample frames on
@@ -693,9 +684,9 @@ fn roomtone(options: RoomtoneArgs) -> Result<Value> {
     if !matches!(extension.as_str(), "wav" | "mp3") {
         bail!("audio output requires .wav or .mp3");
     }
-    let speech = crate::media::canonical_file(&options.input)
+    let speech = crate::ffmpeg::canonical_file(&options.input)
         .with_context(|| format!("speech input {}", options.input.display()))?;
-    let bed = crate::media::canonical_file(&options.bed).with_context(|| {
+    let bed = crate::ffmpeg::canonical_file(&options.bed).with_context(|| {
         format!(
             "room-tone bed {} not found or unreadable; pass a recording of the room with nobody talking (`skywrite audio record-bed`, after asking the user)",
             options.bed.display()
@@ -841,8 +832,8 @@ fn roomtone(options: RoomtoneArgs) -> Result<Value> {
 
     // 3. Sum without normalization; no loudness pass after the mix.
     let mut args = base_args();
-    input(&mut args, &work("speech-normalized.wav"));
-    input(&mut args, &work("bed-fitted.wav"));
+    input(&mut args, &work("speech-normalized.wav"))?;
+    input(&mut args, &work("bed-fitted.wav"))?;
     args.extend(crate::process::args(&[
         "-filter_complex_threads",
         "1",
@@ -947,7 +938,7 @@ fn encode_final(
         ));
     }
     let mut args = base_args();
-    input(&mut args, source);
+    input(&mut args, source)?;
     args.extend(crate::process::args(&[
         "-map",
         "0:a:0",

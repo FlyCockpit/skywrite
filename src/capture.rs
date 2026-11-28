@@ -179,13 +179,8 @@ pub fn parse_dshow(text: &str) -> Vec<Device> {
 
 /// Listing output of FFmpeg, complete up to 256 KiB: listing modes exit
 /// nonzero by design, so the exit status is not an error here.
-fn ffmpeg_text(args: &[&str]) -> Result<String> {
-    let out = crate::process::run_any_status(
-        "ffmpeg",
-        &crate::process::args(args),
-        Duration::from_secs(20),
-        256 * 1024,
-    )?;
+fn ffmpeg_text(backend: crate::ffmpeg::CaptureBackend) -> Result<String> {
+    let out = crate::ffmpeg::capture_listing(backend)?;
     Ok(format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -200,15 +195,8 @@ pub fn list_devices() -> Result<(Vec<Device>, Vec<String>)> {
     let mut notes = Vec::new();
     match std::env::consts::OS {
         "macos" => {
-            let found = parse_avfoundation(&ffmpeg_text(&[
-                "-hide_banner",
-                "-f",
-                "avfoundation",
-                "-list_devices",
-                "true",
-                "-i",
-                "",
-            ])?);
+            let found =
+                parse_avfoundation(&ffmpeg_text(crate::ffmpeg::CaptureBackend::Avfoundation)?);
             if found.is_empty() {
                 notes.push("avfoundation listed no audio devices".into());
             } else {
@@ -219,15 +207,7 @@ pub fn list_devices() -> Result<(Vec<Device>, Vec<String>)> {
             devices.extend(found);
         }
         "windows" => {
-            let found = parse_dshow(&ffmpeg_text(&[
-                "-hide_banner",
-                "-list_devices",
-                "true",
-                "-f",
-                "dshow",
-                "-i",
-                "dummy",
-            ])?);
+            let found = parse_dshow(&ffmpeg_text(crate::ffmpeg::CaptureBackend::Dshow)?);
             if found.is_empty() {
                 notes.push("dshow listed no audio devices".into());
             }
@@ -236,7 +216,7 @@ pub fn list_devices() -> Result<(Vec<Device>, Vec<String>)> {
         _ => {
             for backend in ["pulse", "alsa"] {
                 let found = parse_sources(
-                    &ffmpeg_text(&["-hide_banner", "-sources", backend])?,
+                    &ffmpeg_text(crate::ffmpeg::CaptureBackend::from_name(backend)?)?,
                     backend,
                 );
                 if found.is_empty() {
@@ -270,7 +250,7 @@ pub enum Source {
     Lavfi(&'static str),
 }
 impl Source {
-    fn input_args(&self) -> Vec<OsString> {
+    fn input_args(&self) -> Result<Vec<OsString>> {
         match self {
             Self::Device(device) => {
                 let input = match device.backend {
@@ -278,12 +258,14 @@ impl Source {
                     "dshow" => format!("audio={}", device.id),
                     _ => device.id.clone(),
                 };
-                let mut args = crate::process::args(&["-f", device.backend, "-i"]);
-                args.push(input.into());
-                args
+                Ok(crate::ffmpeg::Input::capture(
+                    crate::ffmpeg::CaptureBackend::from_name(device.backend)?,
+                    &input,
+                )
+                .into_args())
             }
             #[cfg(test)]
-            Self::Lavfi(graph) => crate::process::args(&["-f", "lavfi", "-i", graph]),
+            Self::Lavfi(graph) => Ok(crate::ffmpeg::Input::lavfi(graph).into_args()),
         }
     }
     fn label(&self) -> String {
@@ -414,7 +396,7 @@ pub(crate) fn record_from(
     );
     let mut ffmpeg =
         crate::process::args(&["-hide_banner", "-nostdin", "-loglevel", "error", "-y"]);
-    ffmpeg.extend(source.input_args());
+    ffmpeg.extend(source.input_args()?);
     ffmpeg.extend(crate::process::args(&[
         "-t",
         &format!("{}", LEAD_SECONDS + f64::from(seconds) + 0.5),
@@ -434,7 +416,7 @@ pub(crate) fn record_from(
     ]));
     ffmpeg.push(raw.as_os_str().to_owned());
     let budget = Duration::from_secs_f64(LEAD_SECONDS + f64::from(seconds) + 30.0);
-    if let Err(error) = crate::process::run("ffmpeg", &ffmpeg, budget, 1024 * 1024) {
+    if let Err(error) = crate::ffmpeg::run(&ffmpeg, budget, 1024 * 1024) {
         let text = format!("{error:#}");
         if source.backend() == "avfoundation"
             && let Some(problem) = macos_permission_problem(Some(&text), false)
@@ -477,8 +459,8 @@ pub(crate) fn record_from(
 /// Per-window RMS levels (dBFS) of 50-ms windows in the speech band
 /// (200 Hz-4 kHz, so hum modulation does not count); silence is `None`.
 fn window_levels(path: &Path) -> Result<Vec<Option<f64>>> {
-    let mut args = crate::process::args(&["-hide_banner", "-nostdin", "-loglevel", "error", "-i"]);
-    args.push(path.as_os_str().to_owned());
+    let mut args = crate::process::args(&["-hide_banner", "-nostdin", "-loglevel", "error"]);
+    crate::ffmpeg::Input::file(path)?.append(&mut args);
     args.extend(crate::process::args(&[
         "-af",
         &format!(
@@ -488,7 +470,7 @@ fn window_levels(path: &Path) -> Result<Vec<Option<f64>>> {
         "null",
         "-",
     ]));
-    let out = crate::process::run("ffmpeg", &args, Duration::from_secs(120), 4 * 1024 * 1024)?;
+    let out = crate::ffmpeg::run(&args, Duration::from_secs(120), 4 * 1024 * 1024)?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| l.strip_prefix("lavfi.astats.Overall.RMS_level="))
@@ -497,8 +479,8 @@ fn window_levels(path: &Path) -> Result<Vec<Option<f64>>> {
 }
 
 fn overall(path: &Path, filter: &str) -> Result<(Option<f64>, Option<f64>, Option<f64>)> {
-    let mut args = crate::process::args(&["-hide_banner", "-nostdin", "-i"]);
-    args.push(path.as_os_str().to_owned());
+    let mut args = crate::process::args(&["-hide_banner", "-nostdin"]);
+    crate::ffmpeg::Input::file(path)?.append(&mut args);
     args.extend(crate::process::args(&[
         "-af",
         &format!(
@@ -508,7 +490,7 @@ fn overall(path: &Path, filter: &str) -> Result<(Option<f64>, Option<f64>, Optio
         "null",
         "-",
     ]));
-    let out = crate::process::run("ffmpeg", &args, Duration::from_secs(120), 1024 * 1024)?;
+    let out = crate::ffmpeg::run(&args, Duration::from_secs(120), 1024 * 1024)?;
     let text = String::from_utf8_lossy(&out.stderr);
     let value = |name: &str| {
         text.lines()
@@ -692,8 +674,17 @@ mod tests {
         let chosen = default_device(&mac).unwrap();
         assert_eq!(chosen.id, "default");
         assert_eq!(
-            Source::Device(chosen).input_args(),
-            crate::process::args(&["-f", "avfoundation", "-i", ":default"])
+            Source::Device(chosen).input_args().unwrap(),
+            crate::process::args(&[
+                "-protocol_whitelist",
+                "file,pipe",
+                "-format_whitelist",
+                "avfoundation",
+                "-f",
+                "avfoundation",
+                "-i",
+                ":default"
+            ])
         );
         assert!(
             default_device(&parse_dshow(DSHOW))
@@ -753,10 +744,19 @@ mod tests {
             backend: "pulse",
             monitor: false,
         };
-        let args = Source::Device(device).input_args();
+        let args = Source::Device(device).input_args().unwrap();
         assert_eq!(
             args,
-            crate::process::args(&["-f", "pulse", "-i", "x,volume=0;[a]"])
+            crate::process::args(&[
+                "-protocol_whitelist",
+                "file,pipe",
+                "-format_whitelist",
+                "pulse",
+                "-f",
+                "pulse",
+                "-i",
+                "x,volume=0;[a]"
+            ])
         );
     }
 

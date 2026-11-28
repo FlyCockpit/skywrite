@@ -709,7 +709,7 @@ pub fn load_and_validate(path: &Path) -> Result<ValidatedEdit> {
     let edit = parse(value)?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let mut validated = validate(&edit, base)?;
-    validated.inputs.push(media::canonical_file(path)?);
+    validated.inputs.push(crate::ffmpeg::canonical_file(path)?);
     Ok(validated)
 }
 
@@ -1095,7 +1095,7 @@ fn transcript_cues(
         };
         io::check_plain_file(&source)
             .with_context(|| format!("transcript {} source", path.display()))?;
-        let source = media::canonical_file(&source)
+        let source = crate::ffmpeg::canonical_file(&source)
             .with_context(|| format!("transcript {} source", path.display()))?;
         transcript.bind_media(path, &source, None)?;
         inputs.push(source.clone());
@@ -1482,7 +1482,7 @@ fn resolve(path: &Path, base: &Path) -> Result<PathBuf> {
         base.join(path)
     };
     io::check_plain_file(&path)?;
-    let path = media::canonical_file(&path)?;
+    let path = crate::ffmpeg::canonical_file(&path)?;
     let text = path
         .to_str()
         .context("source paths must be valid UTF-8 for interchange")?;

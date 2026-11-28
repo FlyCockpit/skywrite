@@ -233,15 +233,12 @@ pub fn extract_frames(
         "info",
         "-n",
         "-copyts",
-        "-protocol_whitelist",
-        "file,pipe",
         "-ss",
         &format!("{seek:.9}"),
         "-t",
         &format!("{:.9}", start + duration - seek),
-        "-i",
     ]);
-    args.push(info.path.clone().into_os_string());
+    crate::ffmpeg::Input::file(&info.path)?.append(&mut args);
     args.extend(process::args(&[
         "-map",
         "0:v:0",
@@ -255,7 +252,7 @@ pub fn extract_frames(
         "3",
     ]));
     args.push(dir.join("f%04d.jpg").into_os_string());
-    let out = process::run("ffmpeg", &args, Duration::from_secs(120), 16 * 1024 * 1024)?;
+    let out = crate::ffmpeg::run(&args, Duration::from_secs(120), 16 * 1024 * 1024)?;
     let log = String::from_utf8_lossy(&out.stderr);
     // Exact times from the integer pts and time base; printed pts_time can be
     // rounded to a few significant digits by some FFmpeg versions.
@@ -530,15 +527,12 @@ fn cuts(args: &CutsArgs) -> Result<Value> {
             "-loglevel",
             "error",
             "-n",
-            "-protocol_whitelist",
-            "file,pipe",
             "-ss",
             &format!("{from:.6}"),
             "-t",
             &format!("{:.6}", to - from),
-            "-i",
         ]);
-        command.push(render.clone().into_os_string());
+        crate::ffmpeg::Input::file(&render)?.append(&mut command);
         command.extend(process::args(&[
             "-map",
             "0:v:0",
@@ -560,7 +554,7 @@ fn cuts(args: &CutsArgs) -> Result<Value> {
             "+faststart",
         ]));
         command.push(output.clone().into_os_string());
-        process::run("ffmpeg", &command, Duration::from_secs(120), 1024 * 1024)?;
+        crate::ffmpeg::run(&command, Duration::from_secs(120), 1024 * 1024)?;
         clips.push(json!({"index":index,"cut_seconds":at,"cut_frame":frame,"clip":output,"clip_start_seconds":from,"cut_offset_in_clip":at-from,"events":events}));
     }
     Ok(json!({
@@ -633,19 +627,16 @@ fn level(path: &Path, start: f64, duration: f64) -> Result<Option<f64>> {
         "-nostdin",
         "-loglevel",
         "error",
-        "-protocol_whitelist",
-        "file,pipe",
         "-ss",
         &format!("{start:.6}"),
         "-t",
         &format!("{duration:.6}"),
-        "-i",
     ]);
-    args.push(path.as_os_str().to_owned());
+    crate::ffmpeg::Input::file(path)?.append(&mut args);
     args.extend(process::args(&[
         "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1",
     ]));
-    let out = process::run("ffmpeg", &args, Duration::from_secs(60), 8 * 1024 * 1024)?;
+    let out = crate::ffmpeg::run(&args, Duration::from_secs(60), 8 * 1024 * 1024)?;
     let samples: Vec<f32> = out
         .stdout
         .as_chunks::<4>()
@@ -679,7 +670,7 @@ fn lint(args: &LintArgs) -> Result<Value> {
         } else {
             base.join(&transcript.source)
         };
-        let source = media::canonical_file(&source)
+        let source = crate::ffmpeg::canonical_file(&source)
             .with_context(|| format!("transcript {} source", path.display()))?;
         transcript.bind_media(path, &source, None)?;
         if transcripts.insert(source.clone(), transcript).is_some() {

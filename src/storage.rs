@@ -356,7 +356,7 @@ impl UploadRecord {
 }
 pub fn plan_upload(input: &Path) -> Result<UploadPlan> {
     let config = configuration()?;
-    let source = crate::media::canonical_file(input)?;
+    let source = crate::ffmpeg::canonical_file(input)?;
     let info = crate::media::probe(&source)?;
     ensure!(
         info.has_video()

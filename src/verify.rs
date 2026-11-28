@@ -583,11 +583,9 @@ fn stream_end(info: &crate::media::MediaInfo, selector: &str) -> Option<StreamEn
     ];
     seeks.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     seeks.into_iter().find_map(|seek| {
-        let mut args = crate::process::args(&[
+        let args = crate::process::args(&[
             "-v",
             "error",
-            "-protocol_whitelist",
-            "file,pipe",
             "-select_streams",
             selector,
             "-read_intervals",
@@ -597,9 +595,10 @@ fn stream_end(info: &crate::media::MediaInfo, selector: &str) -> Option<StreamEn
             "-of",
             "csv=p=0",
         ]);
-        args.push(info.path.clone().into_os_string());
-        let out = crate::process::run("ffprobe", &args, Duration::from_secs(120), 8 * 1024 * 1024)
-            .ok()?;
+
+        let out =
+            crate::ffmpeg::probe(&args, &info.path, Duration::from_secs(120), 8 * 1024 * 1024)
+                .ok()?;
         let (last_start, end, basis) = packets_end(&String::from_utf8_lossy(&out.stdout))?;
         Some(StreamEnd {
             end: end - info.start_time,
@@ -805,7 +804,7 @@ fn decode_video(
         let threshold = (duration - frame * 1.5).max(0.01);
         filters.push(format!("freezedetect=n={noise:.3}dB:d={threshold:.6}"));
     }
-    let input = |loglevel: &str| {
+    let input = |loglevel: &str| -> Result<_> {
         let mut args = crate::process::args(&[
             "-hide_banner",
             "-nostdin",
@@ -814,14 +813,11 @@ fn decode_video(
             "-xerror",
             "-threads",
             "1",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
         ]);
-        args.push(info.path.clone().into_os_string());
-        args
+        crate::ffmpeg::Input::file(&info.path)?.append(&mut args);
+        Ok(args)
     };
-    let mut args = input("error");
+    let mut args = input("error")?;
     args.extend(crate::process::args(&[
         "-map",
         "0:v:0",
@@ -843,7 +839,7 @@ fn decode_video(
         "60",
         "-nostats",
     ]));
-    let out = crate::process::run("ffmpeg", &args, Duration::from_secs(600), 1024 * 1024)?;
+    let out = crate::ffmpeg::run(&args, Duration::from_secs(600), 1024 * 1024)?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     if !stdout.lines().any(|l| l == "progress=end") {
         bail!("video decode did not complete");
@@ -867,7 +863,7 @@ fn decode_video(
         // stream close there. Their chain is the only output: FFmpeg 7.0 and
         // 7.1 abort on a padded branch ending in a nullsink beside a mapped
         // output, and with two outputs the progress end is not the picture's.
-        let mut args = input("info");
+        let mut args = input("info")?;
         args.extend(crate::process::args(&[
             "-filter_complex_threads",
             "1",
@@ -892,7 +888,7 @@ fn decode_video(
             "-",
             "-nostats",
         ]));
-        let out = crate::process::run("ffmpeg", &args, Duration::from_secs(600), 1024 * 1024)?;
+        let out = crate::ffmpeg::run(&args, Duration::from_secs(600), 1024 * 1024)?;
         // The detectors see times from the stream's first frame (FFmpeg's own
         // rebasing differs between containers: MP4 keeps the container
         // origin, MPEG-TS can start the stream at zero); report them from the
