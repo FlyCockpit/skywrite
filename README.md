@@ -33,9 +33,15 @@ Skywrite is a single Rust binary. It shells out to FFmpeg and ffprobe for all de
 
 ## Quick start
 
-Skywrite needs FFmpeg 5.1 or newer with `ffprobe` on your `PATH` (on Debian or Ubuntu: `apt-get install ffmpeg`; on macOS see [Installation](#installation)).
+Skywrite needs FFmpeg 5.1 or newer with `ffprobe` on your `PATH` (Homebrew installs `ffmpeg` automatically; on Debian or Ubuntu: `apt-get install ffmpeg`; for `libass`/`rubberband` see [Installation](#installation)).
 
-**1. Install.** Prebuilt binaries are published on [GitHub releases](https://github.com/FlyCockpit/skywrite/releases), starting with v1.0.0. Once v1.0.0 is published, download the archive for your platform, check it and put the binary on your `PATH`:
+**1. Install.** Once v1.0.0 is published, install with Homebrew on macOS or Linux:
+
+```sh
+brew install FlyCockpit/tap/skywrite
+```
+
+**Or download a prebuilt archive** from [GitHub releases](https://github.com/FlyCockpit/skywrite/releases), check it against `SHA256SUMS` and put the binary on your `PATH`:
 
 ```sh
 VERSION=1.0.0
@@ -76,13 +82,23 @@ skywrite skills read technical-explainer
 
 ## Installation
 
-Skywrite needs FFmpeg 5.1 or newer and ffprobe on your `PATH` (the full test suite passes on 5.1.2, 6.1.1, 7.0.2, 7.1, 7.1.1, 8.0.1, 8.1.2 and 9.1; see [validation](docs/validation.md#ffmpeg-version-compatibility)); for security fixes, use the latest point release of a maintained FFmpeg branch. FFmpeg must include H.264 (`libx264`) and AAC encoding for the built-in MP4 renderer. Linux and macOS are supported. Burned-in captions also need the `subtitles` filter (libass). On macOS, Homebrew's `ffmpeg` formula lacks libass and rubberband; install the keg-only `ffmpeg-full` and put `$(brew --prefix ffmpeg-full)/bin` first on your `PATH`.
+Skywrite needs FFmpeg 5.1 or newer and ffprobe on your `PATH` (the full test suite passes on 5.1.2, 6.1.1, 7.0.2, 7.1, 7.1.1, 8.0.1, 8.1.2 and 9.1; see [validation](docs/validation.md#ffmpeg-version-compatibility)); for security fixes, use the latest point release of a maintained FFmpeg branch. FFmpeg must include H.264 (`libx264`) and AAC encoding for the built-in MP4 renderer. Linux and macOS are supported. Burned-in captions also need the `subtitles` filter (libass). Homebrew's `ffmpeg` formula lacks libass and rubberband; for burned-in captions or pitch-preserving speed changes on Homebrew (including macOS), install the keg-only `ffmpeg-full` and put `$(brew --prefix ffmpeg-full)/bin` first on your `PATH`.
+
+### Homebrew
+
+Once v1.0.0 is published, install Skywrite on macOS (Apple silicon or Intel) or Linux (x86_64 or arm64) from the FlyCockpit tap:
+
+```sh
+brew install FlyCockpit/tap/skywrite
+```
+
+The formula installs the prebuilt release binary (and its third-party license notices) and declares Homebrew's `ffmpeg` formula as a runtime dependency so `ffmpeg` and `ffprobe` are available on `PATH`. Run `skywrite doctor` to verify your FFmpeg filters; for burned-in captions (`subtitles`/libass) and `rubberband` time-stretching, install `ffmpeg-full` and prepend `$(brew --prefix ffmpeg-full)/bin` to `PATH`.
 
 ### Prebuilt binaries
 
-Each [GitHub release](https://github.com/FlyCockpit/skywrite/releases) has `skywrite-<version>-<target>.tar.gz` archives for Linux (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`; static binaries that run on any distribution, with no glibc version requirement) and macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`), a `SHA256SUMS` file and the third-party license notices. The [Quick start](#quick-start) shows how to download, check and install one.
+As a fallback when not using Homebrew, each [GitHub release](https://github.com/FlyCockpit/skywrite/releases) has `skywrite-<version>-<target>.tar.gz` archives for Linux (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`; static binaries that run on any distribution, with no glibc version requirement) and macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`), the generated Homebrew formula (`skywrite.rb`), a `SHA256SUMS` file and the third-party license notices. The [Quick start](#quick-start) shows how to download, check and install an archive.
 
-Every release asset, including `SHA256SUMS`, carries a signed GitHub build provenance attestation. With the [GitHub CLI](https://cli.github.com/) you can check that a file was built by this repository's release workflow. Run it in the directory and shell where you downloaded the archive in the [Quick start](#quick-start), so `VERSION` and `TARGET` are still set:
+Every release asset, including `skywrite.rb` and `SHA256SUMS`, carries a signed GitHub build provenance attestation. With the [GitHub CLI](https://cli.github.com/) you can check that a file was built by this repository's release workflow. Run it in the directory and shell where you downloaded the archive in the [Quick start](#quick-start), so `VERSION` and `TARGET` are still set:
 
 ```sh
 gh attestation verify "skywrite-$VERSION-$TARGET.tar.gz" --repo FlyCockpit/skywrite
