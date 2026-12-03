@@ -358,7 +358,7 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for
 
 ## Security
 
-Report vulnerabilities through [GitHub private vulnerability reporting](https://github.com/FlyCockpit/skywrite/security/advisories/new), not in public issues. See [SECURITY.md](SECURITY.md) for scope and supported versions.
+Report vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/FlyCockpit/skywrite/security/advisories/new) or by email to security@flycockpit.app, not in public issues. See [SECURITY.md](SECURITY.md) for scope and supported versions.
 
 Skywrite decodes untrusted media with your system FFmpeg, so run the latest point release of a maintained FFmpeg branch (FFmpeg lists fixes on its [security page](https://ffmpeg.org/security.html)). Every FFmpeg/ffprobe file input goes through one shared input builder: it resolves the local path to its canonical absolute path and attaches `-protocol_whitelist file,pipe` and a demuxer whitelist before opening the input. Playlist, manifest and other formats that reference further files (such as HLS, DASH, IMF and ffconcat) are rejected before their headers can open another local file or contact the network. The same policy covers lower-level decoding and exported FFmpeg scripts. Explicit capture devices and internally generated synthetic inputs use separate input types. See [input security checks](docs/validation.md#ffmpeg-input-security).
 
