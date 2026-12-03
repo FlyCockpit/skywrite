@@ -6,6 +6,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## 1.0.0 - Unreleased
 
+### Security
+
+- Every HTTPS client (OpenRouter, custom providers, S3/R2, model and font downloads, public-URL checks) lists hybrid post-quantum key exchange X25519MLKEM768 first, with X25519, P-256 and P-384 as classical fallbacks. A client's first ClientHello to a server carries both an X25519MLKEM768 and an X25519 key share, so servers that support hybrid (such as Cloudflare) negotiate it without an extra round trip and others continue classically; after a TLS 1.3 handshake in which a server chose a classical group, that client sends only that group's share to the server while rustls still remembers the choice. A direct `rustls` dependency turns on its `prefer-post-quantum` feature; TLS versions, root certificates and verification are unchanged. The ClientHello is about 1.2 KB larger, which rare non-compliant middleboxes mishandle. Tests read the ClientHello that the HTTP clients send.
+
 ### Fixed
 
 - Route every FFmpeg/ffprobe file input through a shared builder that canonicalizes its path and applies the file/pipe protocol whitelist and playlist/manifest demuxer restrictions, including low-level decode paths and exported FFmpeg scripts. Capture devices and internal synthetic inputs remain explicit. Complete render peak measurement on the private output before publication. Add regression tests for bypasses and playlists that reference HTTP URLs or other local files.

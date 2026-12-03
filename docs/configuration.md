@@ -129,7 +129,10 @@ until that default changes.
 Plain `http://` is expected only for loopback and private-network addresses
 (`127.0.0.1`, `localhost`, `10.x`, `172.16-31.x`, `192.168.x`, `100.64/10`, IPv6
 `::1`, `fc00::/7`, `fe80::/10`); any other plain-HTTP URL is accepted with a warning,
-because media, prompts and the key would travel unencrypted.
+because media, prompts and the key would travel unencrypted. Over `https://`, Skywrite
+offers hybrid post-quantum key exchange (X25519MLKEM768) first; the connection uses it
+only if the provider's TLS server supports it, and falls back to classical X25519,
+P-256 or P-384 otherwise.
 
 ### Model references
 

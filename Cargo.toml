@@ -21,6 +21,9 @@ libc = "0.2"
 signal-hook = "0.4"
 clap = { version = "4.5", features = ["derive"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls"] }
+# Already reqwest's TLS stack; this direct edge only turns on `prefer-post-quantum`,
+# so every client offers hybrid X25519MLKEM768 first (classical groups follow).
+rustls = { version = "0.23.46", default-features = false, features = ["prefer-post-quantum"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11"

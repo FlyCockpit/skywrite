@@ -2255,6 +2255,7 @@ dependencies = [
  "quick-xml 0.42.0",
  "rcgen",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
