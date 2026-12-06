@@ -1,10 +1,71 @@
 # TEST ONLY. Owned-loopback stand-in for an OpenAI-compatible provider
 # (llama-server, Ollama, LM Studio, whisper.cpp). Prints its port, appends one
-# JSON line per request to argv[1], and exits after 30 idle seconds.
-import json, os, sys, threading, time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+# JSON line per request to argv[1], and exits after 120 idle seconds.
+import json, os, selectors, sys, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
 LOG = sys.argv[1]
+
+
+class Server(ThreadingHTTPServer):
+    # Join every in-flight handler thread in server_close() so shutdown
+    # triggered by `last-answer` never exits before its response is flushed.
+    daemon_threads = False
+    def __init__(self, server_address, handler_class):
+        super().__init__(server_address, handler_class)
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
+        self._stop_requested = threading.Event()
+        self._listener_closed = threading.Event()
+        self._stop_lock = threading.Lock()
+
+    def stop_listening(self):
+        """Close the listening socket synchronously before returning."""
+        with self._stop_lock:
+            if not self._stop_requested.is_set():
+                self._stop_requested.set()
+                if self._wake_w is not None:
+                    try:
+                        os.write(self._wake_w, b'x')
+                    except OSError:
+                        pass
+        self._listener_closed.wait()
+
+    def serve_until_idle(self, idle_timeout=120):
+        sel = selectors.DefaultSelector()
+        sel.register(self.socket, selectors.EVENT_READ, data='accept')
+        sel.register(self._wake_r, selectors.EVENT_READ, data='wake')
+        try:
+            while not self._stop_requested.is_set():
+                events = sel.select(timeout=idle_timeout)
+                if not events or self._stop_requested.is_set():
+                    break
+                for key, _ in events:
+                    if key.data == 'accept' and not self._stop_requested.is_set():
+                        self._handle_request_noblock()
+        finally:
+            for fd in (self.socket, self._wake_r):
+                try:
+                    sel.unregister(fd)
+                except (KeyError, ValueError):
+                    pass
+            sel.close()
+            # Close only the listening socket before waking stop_listening()
+            # callers so any subsequent client connect() gets ECONNREFUSED
+            # before the final response is written, then join active handlers.
+            HTTPServer.server_close(self)
+            self._listener_closed.set()
+            with self._stop_lock:
+                wake_w = self._wake_w
+                self._wake_w = None
+            for fd in (self._wake_r, wake_w):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+            super().server_close()
 
 
 def multipart(content_type, body):
@@ -26,27 +87,34 @@ def multipart(content_type, body):
 
 
 class Handler(BaseHTTPRequestHandler):
+    # Bound every accepted socket so no stalled client can hang server_close().
+    timeout = 30
     half_bad = 0
-    half_bad_lock = threading.Lock()
     focus_calls = {}
+    state_lock = threading.Lock()
+    log_lock = threading.Lock()
 
     def log_message(self, *args):
         pass
 
     def reply(self, status, value):
         data = json.dumps(value).encode()
+        self.close_connection = True
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
+        self.send_header('Connection', 'close')
         self.end_headers()
         self.wfile.write(data)
+        self.wfile.flush()
 
     def record(self, entry):
         entry['headers'] = {k.lower(): v for k, v in self.headers.items()}
         entry['method'] = self.command
         entry['path'] = self.path
-        with open(LOG, 'a') as log:
-            log.write(json.dumps(entry) + '\n')
+        with Handler.log_lock:
+            with open(LOG, 'a') as log:
+                log.write(json.dumps(entry) + '\n')
 
     def do_GET(self):
         self.record({})
@@ -82,7 +150,15 @@ class Handler(BaseHTTPRequestHandler):
                   for part in (message.get('content') if isinstance(message.get('content'), list) else [])
                   if part.get('type') == 'image_url']
         if model == 'slow':
-            time.sleep(4)
+            # Hold the connection silent until the client times out and closes
+            # it (bounded by Handler.timeout), avoiding any fixed sleep race.
+            self.close_connection = True
+            try:
+                while self.rfile.read(1):
+                    pass
+            except OSError:
+                pass
+            return
         if model == 'text-only' and images:
             self.reply(500, {'error': {'code': 500, 'type': 'server_error',
                                        'message': 'image input is not supported - hint: if this is unexpected, you may need to provide the mmproj'}})
@@ -99,7 +175,8 @@ class Handler(BaseHTTPRequestHandler):
             good = {'faces': [{'box': [0.1, 0.2, 0.4, 0.8], 'position': 'left'}]}
             bad = {'faces': [{'box': [0.6, 0.2, 0.3, 0.8], 'position': 'left'}]}
             retry = len(messages) > 1
-            calls = Handler.focus_calls[model] = Handler.focus_calls.get(model, 0) + 1
+            with Handler.state_lock:
+                calls = Handler.focus_calls[model] = Handler.focus_calls.get(model, 0) + 1
             answer = good
             if model == 'focus-bad' and not retry:
                 answer = {'faces': [{'box': [-0.01, 0.2, 0.4, 1.01], 'position': 'left', 'extra': 1}]}
@@ -126,26 +203,21 @@ class Handler(BaseHTTPRequestHandler):
             usage['cost'] = 0.25
         if model == 'half-bad':
             # The first answer is not JSON; both completed requests report a cost.
-            with Handler.half_bad_lock:
+            with Handler.state_lock:
                 Handler.half_bad += 1
                 first = Handler.half_bad == 1
             usage['cost'] = 0.25
             if first:
                 content = 'not json at all'
+        if model == 'last-answer':
+            # Close the listener before replying so later connections are
+            # guaranteed to be refused once the client receives this answer.
+            self.server.stop_listening()
         self.reply(200, {'object': 'chat.completion', 'model': model,
                          'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': content}}],
                          'usage': usage})
-        if model == 'last-answer':
-            # Answer once (billed), then go away: later connections are refused.
-            self.wfile.flush()
-            os._exit(0)
 
 
-server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-server.timeout = 30
+server = Server(('127.0.0.1', 0), Handler)
 print(server.server_address[1], flush=True)
-while True:
-    before = time.monotonic()
-    server.handle_request()
-    if time.monotonic() - before >= 30:
-        break
+server.serve_until_idle(120)

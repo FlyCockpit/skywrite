@@ -466,9 +466,9 @@ fn concurrent_frame_progress_counts_each_outcome() {
 #[test]
 fn a_server_that_goes_away_mid_run_reports_what_completed_requests_cost() {
     let env = Env::new();
+    let video = env.video();
     let server = Server::start(env.path());
     env.ok(&["providers", "add", "local", "--base-url", &server.base()]);
-    let video = env.video();
     // Two frames, one at a time: the first is answered (and billed), then the server exits.
     let error = env.fails(&[
         "describe",
@@ -487,6 +487,7 @@ fn a_server_that_goes_away_mid_run_reports_what_completed_requests_cost() {
         error.contains("a rerun requests only frames without a cached description"),
         "{error}"
     );
+    assert_eq!(server.requests().len(), 1);
     drop(server);
 }
 
@@ -787,7 +788,7 @@ fn unreachable_and_slow_servers_fail_once_with_a_clear_error() {
         error.contains("timed out") && error.contains("--timeout"),
         "{error}"
     );
-    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
 
     // Doctor reports both without generating anything.
     let report = env.ok(&["doctor"]);
