@@ -733,19 +733,146 @@ fn transcription_uses_the_standard_multipart_form_and_keeps_requiring_word_times
     assert!(error.contains("word timestamps"), "{error}");
 }
 
+/// Owns a loopback `TcpListener` on an ephemeral port and immediately closes
+/// every accepted connection before any TLS handshake can complete.
+///
+/// Paired with an `https://` base URL, this guarantees that:
+/// - the kernel holds the port open for the entire test (no ephemeral-port
+///   reuse race on Linux or macOS);
+/// - every `reqwest` connection fails immediately inside the TLS connector
+///   before any HTTP request byte is written (`error.is_connect() == true`,
+///   mapped to `openrouter::Unreachable`), without waiting for a connect
+///   timeout (unlike a non-listening `TCPS_CLOSED` socket on macOS XNU, which
+///   silently drops incoming SYNs);
+/// - shutdown wakes the worker through a pre-allocated pipe rather than opening
+///   a new socket, so `Drop` cannot hang even under FD exhaustion.
+struct UnreachableServer {
+    addr: std::net::SocketAddr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    first_accepted: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    wake_write: Option<std::io::PipeWriter>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl UnreachableServer {
+    fn start() -> Self {
+        use std::os::fd::AsRawFd;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (wake_read, wake_write) = std::io::pipe().unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first_accepted = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let stop_thread = std::sync::Arc::clone(&stop);
+        let attempts_thread = std::sync::Arc::clone(&attempts);
+        let first_accepted_thread = std::sync::Arc::clone(&first_accepted);
+        let thread = std::thread::spawn(move || {
+            let mut fds = [
+                libc::pollfd {
+                    fd: listener.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: wake_read.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            loop {
+                if stop_thread.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                fds[0].revents = 0;
+                fds[1].revents = 0;
+                // SAFETY: `fds` points to two valid open file descriptors (`listener`
+                // and `wake_read`) that remain alive for the entire loop.
+                let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+                if ready < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
+                }
+                if stop_thread.load(std::sync::atomic::Ordering::Acquire) || fds[1].revents != 0 {
+                    break;
+                }
+                if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                    break;
+                }
+                if fds[0].revents & libc::POLLIN != 0 {
+                    loop {
+                        if stop_thread.load(std::sync::atomic::Ordering::Acquire) {
+                            break;
+                        }
+                        match listener.accept() {
+                            Ok((stream, _)) => {
+                                first_accepted_thread
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .get_or_insert_with(std::time::Instant::now);
+                                attempts_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                drop(stream);
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+            drop(wake_read);
+        });
+        Self {
+            addr,
+            stop,
+            attempts,
+            first_accepted,
+            wake_write: Some(wake_write),
+            thread: Some(thread),
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("https://{}/v1", self.addr)
+    }
+
+    fn attempts(&self) -> usize {
+        self.attempts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn first_accepted(&self) -> Option<std::time::Instant> {
+        *self
+            .first_accepted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Drop for UnreachableServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(mut wake_write) = self.wake_write.take() {
+            let _ = std::io::Write::write(&mut wake_write, &[1]);
+            drop(wake_write);
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 #[test]
 fn unreachable_and_slow_servers_fail_once_with_a_clear_error() {
     let env = Env::new();
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
-    env.ok(&[
-        "providers",
-        "add",
-        "down",
-        "--base-url",
-        &format!("http://127.0.0.1:{port}/v1"),
-    ]);
+    let down = UnreachableServer::start();
+    assert_eq!(
+        std::net::TcpListener::bind(down.addr).unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse,
+        "owned unreachable listener port must not be reusable while held"
+    );
+    env.ok(&["providers", "add", "down", "--base-url", &down.base_url()]);
     let video = env.video();
     let started = std::time::Instant::now();
     let error = env.fails(&[
@@ -762,6 +889,14 @@ fn unreachable_and_slow_servers_fail_once_with_a_clear_error() {
         "{error}"
     );
     assert_eq!(error.matches("unreachable").count(), 1, "{error}");
+    let accepted = down
+        .first_accepted()
+        .expect("describe must reach the owned unreachable listener");
+    assert!(
+        accepted.elapsed() < std::time::Duration::from_secs(10),
+        "unreachable handshake failure should not wait for the 15 s connect timeout: {:?}",
+        accepted.elapsed()
+    );
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
 
     let server = Server::start(env.path());
@@ -791,11 +926,21 @@ fn unreachable_and_slow_servers_fail_once_with_a_clear_error() {
     assert!(started.elapsed() < std::time::Duration::from_secs(15));
 
     // Doctor reports both without generating anything.
+    let before_doctor = down.attempts();
     let report = env.ok(&["doctor"]);
     let providers = report["providers"].as_array().unwrap();
     let find = |name: &str| providers.iter().find(|p| p["name"] == name).unwrap();
     assert_eq!(find("openrouter")["reachable"], Value::Null);
     assert_eq!(find("down")["reachable"], false);
+    assert!(
+        down.attempts() > before_doctor,
+        "doctor must probe the owned unreachable listener"
+    );
+    assert!(
+        find("down")["latency_ms"].as_u64().unwrap() < 5_000,
+        "doctor unreachable probe should fail immediately: {}",
+        find("down")
+    );
     assert_eq!(find("slow")["reachable"], true);
     assert_eq!(report["network_checked"], true);
     assert!(
@@ -804,6 +949,7 @@ fn unreachable_and_slow_servers_fail_once_with_a_clear_error() {
             .iter()
             .all(|r| r["method"] == "GET" || r["body"]["model"] == "slow")
     );
+    drop(down);
 }
 
 /// FFmpeg 6.0 added `-display_rotation`, which the rotated phone fixtures need;

@@ -6,20 +6,30 @@ fn ffmpeg(args: &[std::ffi::OsString]) {
     skywrite::process::run("ffmpeg", args, Duration::from_secs(20), 1024 * 1024).unwrap();
 }
 fn image(path: &Path) -> Vec<u8> {
-    let mut args = skywrite::process::args(&[
-        "-v",
-        "error",
-        "-nostdin",
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        "color=orange:s=32x24:d=0.1",
-        "-frames:v",
-        "1",
-    ]);
-    args.push(path.as_os_str().to_owned());
-    ffmpeg(&args);
+    // Render PNG/JPEG/WebP fixtures with Skywrite's built-in Takumi encoder so
+    // these decode-validation tests do not require an FFmpeg build with the
+    // optional external `libwebp` encoder (absent in minimal Homebrew `ffmpeg`).
+    let dir = tempfile::tempdir().unwrap();
+    let html = dir.path().join("fixture.html");
+    fs::write(
+        &html,
+        r#"<div style="width:64px;height:48px;background:linear-gradient(135deg,#ff8800,#0044ff);display:flex;align-items:center;justify-content:center"><span style="font-family:Geist;font-size:18px;font-weight:700;color:#ffffff">OK</span></div>"#,
+    )
+    .unwrap();
+    skywrite::image::render(&skywrite::image::RenderImage {
+        file: &html,
+        output: path,
+        width: 64,
+        height: 48,
+        format: None,
+        quality: None,
+        fonts: &[],
+        google_fonts: &[],
+        cache_dir: None,
+        offline: true,
+        overwrite: true,
+    })
+    .unwrap();
     fs::read(path).unwrap()
 }
 fn video(path: &Path) -> Vec<u8> {
