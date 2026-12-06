@@ -54,7 +54,7 @@ jobs:
           section = re.search(r'^## ' + re.escape(version) + r' - ([^\n]+)\n(.*?)(?=^## |\Z)', changelog, re.M | re.S)
           if not section or not section.group(2).strip():
               raise SystemExit('Missing changelog entry for package version')
-          if os.environ['EVENT_NAME'] == 'push' and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', section.group(1).strip()):
+          if os.environ['EVENT_NAME'] == 'push' and not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', section.group(1).strip(), flags=re.ASCII):
               raise SystemExit('Set the release date (YYYY-MM-DD) in the changelog heading before tagging')
           downloads = (
               '\n\n## Downloads\n\n'
@@ -375,10 +375,11 @@ jobs:
 
           def parse_semver(v: str):
               m = re.fullmatch(
-                  r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-                  r"(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?"
+                  r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+                  r"(?:-((?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?"
                   r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?",
                   v,
+                  flags=re.ASCII,
               )
               if not m:
                   raise SystemExit(f"Invalid semantic version: {v!r}")
@@ -389,7 +390,7 @@ jobs:
               else:
                   parts = []
                   for ident in pre.split("."):
-                      if ident.isdigit():
+                      if ident.isascii() and ident.isdigit():
                           parts.append((0, int(ident), ""))
                       else:
                           parts.append((1, 0, ident))
