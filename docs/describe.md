@@ -139,7 +139,8 @@ Flags controlling the detector on `describe frames`:
 
 - `--face-detector auto|on|off` (default `auto`):
   - `auto`: for `--focus faces`, uses YuNet when downloaded (or after prompting
-    on an interactive terminal, or immediately with `--yes`). If the weights are
+    on an interactive terminal with the model ID, size, license, pinned download
+    URL and cache path, or immediately with `--yes`). If the weights are
     not downloaded non-interactively, the user declines, or the download cannot
     reach the network, `auto` falls back to vision-model face estimates labelled
     `source: "estimated"` (`confidence: null`) and records the reason in the

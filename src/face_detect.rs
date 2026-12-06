@@ -337,6 +337,17 @@ pub(crate) fn prepare_with(
     unreachable!("approved is always true here")
 }
 
+fn consent_prompt(spec: &Spec, path: &Path) -> String {
+    format!(
+        "Download on-device face detector {} ({}, {} license) from {} to {:?}? [y/N] ",
+        ondevice::reference(spec),
+        ondevice::format_size(spec.bytes),
+        spec.license,
+        spec.url,
+        path
+    )
+}
+
 /// Returns `Ok(None)` when stdin/stderr are not interactive terminals, or
 /// `Ok(Some(true/false))` for the user's answer.
 fn prompt_tty(spec: &Spec, path: &Path) -> Result<Option<bool>> {
@@ -344,14 +355,7 @@ fn prompt_tty(spec: &Spec, path: &Path) -> Result<Option<bool>> {
         return Ok(None);
     }
     let mut err = std::io::stderr().lock();
-    write!(
-        err,
-        "Download on-device face detector {} ({}, {} license) to {}? [y/N] ",
-        ondevice::reference(spec),
-        ondevice::format_size(spec.bytes),
-        spec.license,
-        path.display()
-    )?;
+    write!(err, "{}", consent_prompt(spec, path))?;
     err.flush()?;
     drop(err);
     let mut line = String::new();
@@ -1117,6 +1121,48 @@ mod tests {
         assert_eq!(linked["downloaded"], false);
         assert_eq!(linked["verified"], false);
         assert!(linked["warning"].as_str().unwrap().contains("symlink"));
+    }
+
+    #[test]
+    fn consent_prompt_names_model_size_license_pinned_url_and_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let spec = ondevice::face_detector_spec();
+        let path = Path::new("/tmp/cache/ondevice/yunet-2023mar/face_detection_yunet_2023mar.onnx");
+        let prompt = consent_prompt(spec, path);
+        assert!(prompt.contains("ondevice:yunet-2023mar"), "{prompt}");
+        assert!(prompt.contains("233 KB"), "{prompt}");
+        assert!(prompt.contains("MIT license"), "{prompt}");
+        assert!(prompt.contains(spec.url), "{prompt}");
+        assert!(
+            prompt.contains("https://huggingface.co/opencv/face_detection_yunet/resolve/"),
+            "{prompt}"
+        );
+        assert!(prompt.contains(&format!("{path:?}")), "{prompt}");
+        assert!(prompt.ends_with("? [y/N] "), "{prompt}");
+
+        // Control characters in a user-supplied cache path must be escaped so they
+        // cannot spoof or erase the model URL in the terminal prompt.
+        let tricky = Path::new("/tmp/bad\r\n\x1b[2K/face.onnx");
+        let tricky_prompt = consent_prompt(spec, tricky);
+        assert!(
+            !tricky_prompt.chars().any(|c| c.is_control()),
+            "prompt contained raw control char: {tricky_prompt:?}"
+        );
+        assert!(tricky_prompt.contains(spec.url), "{tricky_prompt}");
+
+        // Non-UTF-8 Unix paths must be represented losslessly without U+FFFD.
+        let non_utf8 = Path::new(OsStr::from_bytes(b"/tmp/cache-\xff/face.onnx"));
+        let non_utf8_prompt = consent_prompt(spec, non_utf8);
+        assert!(
+            !non_utf8_prompt.contains('\u{FFFD}'),
+            "prompt lost non-UTF-8 bytes: {non_utf8_prompt:?}"
+        );
+        assert!(
+            non_utf8_prompt.contains("\\xFF") || non_utf8_prompt.contains("\\xff"),
+            "expected hex escape for non-UTF-8 byte: {non_utf8_prompt:?}"
+        );
     }
 
     /// Real YuNet inference on the CC BY 4.0 AMI Meeting Corpus fixture images.
