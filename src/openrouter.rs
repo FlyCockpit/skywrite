@@ -90,6 +90,19 @@ fn bounded_response(reader: impl Read, provider: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Observed network transfer lifecycle for a single `Client::request` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestTransfer {
+    /// No HTTP request was transmitted (served from cache, failed pre-send validation,
+    /// or TCP connection was refused/unreachable before sending).
+    NotSent,
+    /// Transmission started but failed before any HTTP response arrived (for example
+    /// connection reset/closed without a response or request timeout).
+    Uncertain,
+    /// An HTTP response status was observed from the provider (2xx, 4xx, or 5xx).
+    Responded,
+}
+
 pub struct Client {
     client: HttpClient,
     provider: Provider,
@@ -236,127 +249,179 @@ impl Client {
     }
 
     pub fn request(&self, endpoint: &str, body: &Value) -> Result<ApiResponse> {
-        if !matches!(endpoint, "audio/transcriptions" | "chat/completions") {
-            bail!("unsupported model endpoint");
-        }
+        self.request_with_outcome(endpoint, body).0
+    }
+
+    pub fn request_with_outcome(
+        &self,
+        endpoint: &str,
+        body: &Value,
+    ) -> (Result<ApiResponse>, RequestTransfer) {
         let name = self.provider.name.clone();
         let openrouter = self.provider.is_openrouter();
-        let mut body = body.clone();
-        if !openrouter && let Some(object) = body.as_object_mut() {
-            for field in OPENROUTER_ONLY_FIELDS {
-                object.remove(*field);
+        enum PreparedRequest {
+            Cached(ApiResponse),
+            Ready {
+                request: Box<reqwest::blocking::Request>,
+                cache: Option<PathBuf>,
+                body: Value,
+            },
+        }
+        let prep: Result<PreparedRequest> = (|| {
+            if !matches!(endpoint, "audio/transcriptions" | "chat/completions") {
+                bail!("unsupported model endpoint");
             }
-        }
-        // Routing policy is not part of the content: keep it out of the cache key
-        // so cached results survive policy changes and are never paid for twice.
-        let encoded = serde_json::to_vec(&body)?;
-        if encoded.len() > MAX_REQUEST_BYTES {
-            bail!("model request exceeds 24 MiB; shorten the selected range or reduce frame count");
-        }
-        let key = cache_key(&[
-            self.provider.identity().as_bytes(),
-            endpoint.as_bytes(),
-            &encoded,
-        ]);
-        let cache = self
-            .cache_dir
-            .as_ref()
-            .map(|dir| dir.join(format!("{key}.json")));
-        if let Some(path) = cache.as_ref().filter(|path| path.is_file()) {
-            // Cached provider data has the same byte budget as a live response.
-            let file = std::fs::File::open(path)?;
-            if !file.metadata()?.is_file() {
-                bail!("response cache must be a regular file");
+            let mut body = body.clone();
+            if !openrouter && let Some(object) = body.as_object_mut() {
+                for field in OPENROUTER_ONLY_FIELDS {
+                    object.remove(*field);
+                }
             }
-            let cached: Value = serde_json::from_slice(&bounded_response(file, &name)?)
-                .context("invalid response cache JSON")?;
-            return Ok(ApiResponse {
-                body: cached,
-                cached: true,
-            });
-        }
-        let token = self.api_key()?;
-        // Validate routing before announcing a request.
-        let policy = if openrouter { data_policy()? } else { None };
-        eprintln!(
-            "{name}: requesting {} from {}",
-            endpoint,
-            body["model"].as_str().unwrap_or("selected model")
-        );
-        let url = format!("{}/{endpoint}", self.provider.base_url);
-        let mut request = self.client.post(&url);
-        if let Some(token) = &token {
-            request = request.bearer_auth(token);
-        }
-        request = self.provider.with_headers(request);
-        request = if openrouter {
-            let mut routed = body.clone();
-            if let Some(provider) = policy {
-                routed["provider"] = provider;
-            }
-            routed["usage"] = serde_json::json!({"include": true});
-            request
-                .header("Content-Type", "application/json")
-                .header("X-Title", "Skywrite")
-                .body(serde_json::to_vec(&routed)?)
-        } else if endpoint == "audio/transcriptions" {
-            let (boundary, form) = multipart_transcription(&body)?;
-            request
-                .header(
-                    "Content-Type",
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(form)
-        } else {
-            request
-                .header("Content-Type", "application/json")
-                .body(encoded)
-        };
-        let response = request
-            .send()
-            .map_err(|error| self.send_error(error, &format!("{name} request")))?;
-        let status = response.status();
-        let bytes = self.read_body(response)?;
-        if !status.is_success() {
-            let message = self.redact(&String::from_utf8_lossy(&bytes));
-            if openrouter
-                && status.as_u16() == 404
-                && (message.contains("data policy") || message.contains("No endpoints"))
-            {
+            // Routing policy is not part of the content: keep it out of the cache key
+            // so cached results survive policy changes and are never paid for twice.
+            let encoded = serde_json::to_vec(&body)?;
+            if encoded.len() > MAX_REQUEST_BYTES {
                 bail!(
-                    "OpenRouter HTTP {}: {}\nNo provider of this model satisfies the data policy ({}). Choose another model, or set {DATA_POLICY_ENV}=no-training or provider-default to relax it.",
-                    status.as_u16(),
-                    message,
-                    policy_name()
+                    "model request exceeds 24 MiB; shorten the selected range or reduce frame count"
                 );
             }
-            bail!(
-                "{name} HTTP {}: {}{}",
-                status.as_u16(),
-                message,
-                self.media_hint(&body, &message)
-            );
-        }
-        let parsed: Value = serde_json::from_slice(&bytes)
-            .with_context(|| format!("{name} returned invalid JSON"))?;
-        if parsed.get("error").is_some() {
-            let message = self.redact(&parsed["error"].to_string());
-            bail!(
-                "{name} returned an error: {message}{}",
-                self.media_hint(&body, &message)
-            );
-        }
-        if let Some(path) = cache {
-            match crate::io::atomic_write(&path, &serde_json::to_vec(&parsed)?, false) {
-                Ok(()) => {}
-                Err(_) if path.is_file() => {}
-                Err(e) => return Err(e).context("saving response cache"),
+            let key = cache_key(&[
+                self.provider.identity().as_bytes(),
+                endpoint.as_bytes(),
+                &encoded,
+            ]);
+            let cache = self
+                .cache_dir
+                .as_ref()
+                .map(|dir| dir.join(format!("{key}.json")));
+            if let Some(path) = cache.as_ref().filter(|path| path.is_file()) {
+                // Cached provider data has the same byte budget as a live response.
+                let file = std::fs::File::open(path)?;
+                if !file.metadata()?.is_file() {
+                    bail!("response cache must be a regular file");
+                }
+                let cached: Value = serde_json::from_slice(&bounded_response(file, &name)?)
+                    .context("invalid response cache JSON")?;
+                return Ok(PreparedRequest::Cached(ApiResponse {
+                    body: cached,
+                    cached: true,
+                }));
             }
-        }
-        Ok(ApiResponse {
-            body: parsed,
-            cached: false,
-        })
+            let token = self.api_key()?;
+            // Validate routing before announcing a request.
+            let policy = if openrouter { data_policy()? } else { None };
+            eprintln!(
+                "{name}: requesting {} from {}",
+                endpoint,
+                body["model"].as_str().unwrap_or("selected model")
+            );
+            let url = format!("{}/{endpoint}", self.provider.base_url);
+            let mut request = self.client.post(&url);
+            if let Some(token) = &token {
+                request = request.bearer_auth(token);
+            }
+            request = self.provider.with_headers(request);
+            request = if openrouter {
+                let mut routed = body.clone();
+                if let Some(provider) = policy {
+                    routed["provider"] = provider;
+                }
+                routed["usage"] = serde_json::json!({"include": true});
+                request
+                    .header("Content-Type", "application/json")
+                    .header("X-Title", "Skywrite")
+                    .body(serde_json::to_vec(&routed)?)
+            } else if endpoint == "audio/transcriptions" {
+                let (boundary, form) = multipart_transcription(&body)?;
+                request
+                    .header(
+                        "Content-Type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(form)
+            } else {
+                request
+                    .header("Content-Type", "application/json")
+                    .body(encoded)
+            };
+            let built = request.build().context("building model request")?;
+            Ok(PreparedRequest::Ready {
+                request: Box::new(built),
+                cache,
+                body,
+            })
+        })();
+
+        let (request, cache, body) = match prep {
+            Ok(PreparedRequest::Cached(cached)) => return (Ok(cached), RequestTransfer::NotSent),
+            Ok(PreparedRequest::Ready {
+                request,
+                cache,
+                body,
+            }) => (*request, cache, body),
+            Err(error) => return (Err(error), RequestTransfer::NotSent),
+        };
+
+        let response = match self.client.execute(request) {
+            Ok(response) => response,
+            Err(error) => {
+                let transfer = if connect_failure(&error).is_some() {
+                    RequestTransfer::NotSent
+                } else {
+                    RequestTransfer::Uncertain
+                };
+                return (
+                    Err(self.send_error(error, &format!("{name} request"))),
+                    transfer,
+                );
+            }
+        };
+
+        let handled: Result<ApiResponse> = (|| {
+            let status = response.status();
+            let bytes = self.read_body(response)?;
+            if !status.is_success() {
+                let message = self.redact(&String::from_utf8_lossy(&bytes));
+                if openrouter
+                    && status.as_u16() == 404
+                    && (message.contains("data policy") || message.contains("No endpoints"))
+                {
+                    bail!(
+                        "OpenRouter HTTP {}: {}\nNo provider of this model satisfies the data policy ({}). Choose another model, or set {DATA_POLICY_ENV}=no-training or provider-default to relax it.",
+                        status.as_u16(),
+                        message,
+                        policy_name()
+                    );
+                }
+                bail!(
+                    "{name} HTTP {}: {}{}",
+                    status.as_u16(),
+                    message,
+                    self.media_hint(&body, &message)
+                );
+            }
+            let parsed: Value = serde_json::from_slice(&bytes)
+                .with_context(|| format!("{name} returned invalid JSON"))?;
+            if parsed.get("error").is_some() {
+                let message = self.redact(&parsed["error"].to_string());
+                bail!(
+                    "{name} returned an error: {message}{}",
+                    self.media_hint(&body, &message)
+                );
+            }
+            if let Some(path) = cache {
+                match crate::io::atomic_write(&path, &serde_json::to_vec(&parsed)?, false) {
+                    Ok(()) => {}
+                    Err(_) if path.is_file() => {}
+                    Err(e) => return Err(e).context("saving response cache"),
+                }
+            }
+            Ok(ApiResponse {
+                body: parsed,
+                cached: false,
+            })
+        })();
+        (handled, RequestTransfer::Responded)
     }
 
     /// Name the likely cause when a model rejects image or video input.

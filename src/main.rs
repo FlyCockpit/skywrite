@@ -10,7 +10,7 @@ use std::time::Duration;
     name = "skywrite",
     version,
     about = "Agent-friendly media understanding, synchronization, and editing",
-    after_help = "All successful commands emit JSON to stdout; diagnostics go to stderr. Start with skywrite init, then skywrite schema for the layered edit format.\n\nBefore creative choices (music, B-roll, pacing, color), check skywrite styles list for the user's saved preferences; ask the user when none apply.\n\nWhat is in the picture: for face bounding boxes, run `skywrite describe frames SOURCE --interval 1 --focus faces` (uses the on-device YuNet face detector ondevice:yunet-2023mar for exact 0..1 [x1,y1,x2,y2] boxes with confidence and source: \"detected\", pre-fetch with `skywrite models download ondevice:yunet-2023mar` or pass --yes; falls back to vision-model estimates with source: \"estimated\" when unavailable or declined). For other frame questions, pass --focus \"...\" and --focus-schema with \"x-skywrite\": \"box\" (see `skywrite describe frames --help`). Results are cached, --dry-run shows what a run would cost, and `skywrite describe cache SOURCE` lists what is stored.\n\nChoosing cuts: transcribe for word timestamps, survey with skywrite describe frames SOURCE --every 30, then focus in around each candidate with --around TIME --window 1 (or skywrite review sheet). Audition with skywrite review cuts.\n\nYou can't watch or hear the result: run the measured checks, quote the numbers, and say what was and wasn't measured. Before rendering, skywrite review lint EDIT --transcript WORDS.json (clipped or repeated words, unfinished endings, dead air); after rendering, skywrite verify OUT.mp4 --ends-together --loudness --black --frozen --edit EDIT (its own fades and stills pass).\n\nCompose tools: render HTML graphics as image clips on upper video tracks in FCPXML/Premiere/FFmpeg/Hyperframes/Remotion edits; generate character images and reference frames before video generation.\n\nAgents: record ALL frustrations, bugs and missing features with skywrite nit <description>. When Skywrite cannot decode or verify something (camera color metadata, an unsupported format, an NLE import you could not check), include the raw inspect/command output, the camera or app and its operator-confirmed settings, and the relevant source file from https://github.com/FlyCockpit/skywrite (for example src/color.rs or src/export/xmeml.rs)."
+    after_help = "All successful commands emit JSON to stdout; diagnostics go to stderr. Start with skywrite init, then skywrite schema for the layered edit format.\n\nBefore creative choices (music, B-roll, pacing, color), check skywrite styles list for the user's saved preferences; ask the user when none apply.\n\nWhat is in the picture: for face bounding boxes, run `skywrite describe frames SOURCE --interval 1 --focus faces` (uses the on-device YuNet face detector ondevice:yunet-2023mar for exact 0..1 [x1,y1,x2,y2] boxes with confidence and source: \"detected\", pre-fetch with `skywrite models download ondevice:yunet-2023mar` or pass --yes; falls back to vision-model estimates with source: \"estimated\" when unavailable or declined). To group or compare faces by person across clips or images on-device (opt-in, no API key, nothing leaves the device, no embeddings emitted or written to disk unless --cache-face-embeddings is passed), run `skywrite faces match CLIP1.mp4 CLIP2.mp4 --yes` or `skywrite faces compare A B --yes` (or pass `--focus faces --match-faces` to `describe frames`); clear opt-in cached embeddings with `skywrite faces clear-cache`. For other frame questions, pass --focus \"...\" and --focus-schema with \"x-skywrite\": \"box\" (see `skywrite describe frames --help`). Results are cached, --dry-run shows what a run would cost, and `skywrite describe cache SOURCE` lists what is stored.\n\nChoosing cuts: transcribe for word timestamps, survey with skywrite describe frames SOURCE --every 30, then focus in around each candidate with --around TIME --window 1 (or skywrite review sheet). Audition with skywrite review cuts.\n\nYou can't watch or hear the result: run the measured checks, quote the numbers, and say what was and wasn't measured. Before rendering, skywrite review lint EDIT --transcript WORDS.json (clipped or repeated words, unfinished endings, dead air); after rendering, skywrite verify OUT.mp4 --ends-together --loudness --black --frozen --edit EDIT (its own fades and stills pass).\n\nCompose tools: render HTML graphics as image clips on upper video tracks in FCPXML/Premiere/FFmpeg/Hyperframes/Remotion edits; generate character images and reference frames before video generation.\n\nAgents: record ALL frustrations, bugs and missing features with skywrite nit <description>. When Skywrite cannot decode or verify something (camera color metadata, an unsupported format, an NLE import you could not check), include the raw inspect/command output, the camera or app and its operator-confirmed settings, and the relevant source file from https://github.com/FlyCockpit/skywrite (for example src/color.rs or src/export/xmeml.rs)."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -128,6 +128,14 @@ enum Command {
     Describe {
         #[command(subcommand)]
         command: skywrite::describe::DescribeCommand,
+    },
+    #[command(
+        about = skywrite::faces_cli::FACES_ABOUT,
+        long_about = skywrite::faces_cli::FACES_LONG_ABOUT
+    )]
+    Faces {
+        #[command(subcommand)]
+        command: skywrite::faces_cli::FacesCommand,
     },
     /// Review aids: exact-frame contact sheets, cut audition clips, and objective edit checks.
     Review {
@@ -640,6 +648,7 @@ fn execute(command: Command) -> Result<Value> {
         Command::Verify(args) => skywrite::verify::execute(args),
         Command::Review { command } => skywrite::review::execute(command),
         Command::Describe { command } => skywrite::describe::execute(command),
+        Command::Faces { command } => skywrite::faces_cli::execute(command),
         Command::Inspect {
             inputs,
             exact_audio,

@@ -14,8 +14,12 @@ use crate::face_detect::{
     self, DEFAULT_NMS_THRESHOLD, DEFAULT_SCORE_THRESHOLD, DETECTOR_VERSION, DetectedFace,
     DetectorMode, FaceDetector, PreparedDetector,
 };
+use crate::face_match::{
+    self, DEFAULT_SIMILARITY_THRESHOLD, FaceEmbedding, FaceMatcher, MATCHER_VERSION,
+    MAX_MATCH_FACES, MatchFaceInput,
+};
 use crate::ondevice::{self, VerifiedBytes};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::io::IsTerminal;
 use std::path::Path;
@@ -86,6 +90,433 @@ pub fn label_estimated_faces(answer: &Value) -> Value {
         })
         .unwrap_or_default();
     json!({"faces": faces})
+}
+
+/// Validate opt-in face-matching flag combinations on `describe frames`.
+pub fn validate_match_args(
+    sources_len: usize,
+    has_transcript: bool,
+    focus: Option<&Focus>,
+    mode: DetectorMode,
+    match_faces: bool,
+    match_threshold: Option<f32>,
+    cache_face_embeddings: bool,
+) -> Result<f32> {
+    if sources_len > 1 {
+        ensure!(
+            match_faces,
+            "multiple sources in `describe frames` require `--focus faces --match-faces` (or use `skywrite faces match <SOURCES>...` for on-device face matching without vision-model descriptions)"
+        );
+        ensure!(
+            !has_transcript,
+            "--transcript binds to a single source; omit --transcript when passing multiple sources with --match-faces"
+        );
+    }
+    if !match_faces {
+        ensure!(
+            match_threshold.is_none(),
+            "--match-threshold requires --match-faces"
+        );
+        ensure!(
+            !cache_face_embeddings,
+            "--cache-face-embeddings requires --match-faces"
+        );
+        return Ok(DEFAULT_SIMILARITY_THRESHOLD);
+    }
+    ensure!(
+        focus.is_some_and(is_builtin_faces),
+        "--match-faces requires `--focus faces` (without a custom --focus-schema)"
+    );
+    ensure!(
+        mode != DetectorMode::Off,
+        "--match-faces cannot be combined with --face-detector off (face matching runs on-device only and never uses vision-model estimates)"
+    );
+    face_match::validate_threshold(match_threshold.unwrap_or(DEFAULT_SIMILARITY_THRESHOLD))
+}
+
+/// Dry-run summary for `--match-faces` (verifies cached SFace weights without
+/// prompting or downloading).
+pub fn dry_run_matcher_summary(
+    yes: bool,
+    cache_dir: Option<&Path>,
+    match_threshold: f32,
+    cache_face_embeddings: bool,
+) -> Result<Value> {
+    let interactive = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    dry_run_matcher_summary_with_tty(
+        yes,
+        cache_dir,
+        match_threshold,
+        cache_face_embeddings,
+        interactive,
+    )
+}
+
+pub(crate) fn dry_run_matcher_summary_with_tty(
+    yes: bool,
+    cache_dir: Option<&Path>,
+    match_threshold: f32,
+    cache_face_embeddings: bool,
+    interactive: bool,
+) -> Result<Value> {
+    let spec = ondevice::face_matcher_spec();
+    let downloaded = face_match::is_weights_downloaded_and_verified(cache_dir)?;
+    let (status, would_download, would_prompt, would_fail_without_download, note) = if downloaded {
+        ("ready", false, false, false, None)
+    } else if yes {
+        (
+            "would_download",
+            true,
+            false,
+            false,
+            Some(
+                "Execution will download ondevice:sface-2021dec (39 MB, Apache-2.0) because --yes was passed.",
+            ),
+        )
+    } else if interactive {
+        (
+            "would_prompt",
+            false,
+            true,
+            false,
+            Some(
+                "Interactive execution will prompt to download ondevice:sface-2021dec (39 MB, Apache-2.0); declining fails when --match-faces is requested.",
+            ),
+        )
+    } else {
+        (
+            "missing_required",
+            false,
+            false,
+            true,
+            Some(
+                "Face matcher weights are not downloaded; non-interactive execution with --match-faces will fail unless you pre-fetch with `skywrite models download ondevice:sface-2021dec` or pass --yes.",
+            ),
+        )
+    };
+    Ok(json!({
+        "enabled": true,
+        "status": status,
+        "model": ondevice::reference(spec),
+        "matcher_version": MATCHER_VERSION,
+        "metric": "cosine",
+        "threshold": face_match::json_threshold(match_threshold),
+        "max_faces": MAX_MATCH_FACES,
+        "downloaded": downloaded,
+        "would_download": would_download,
+        "would_prompt": would_prompt,
+        "would_fail_without_download": would_fail_without_download,
+        "matching_on_device_only": true,
+        "embeddings_cached_to_disk": cache_face_embeddings,
+        "note": note,
+        "prefetch": face_match::prefetch_command(),
+    }))
+}
+
+/// Collects in-memory face embeddings across all frames/sources of a single
+/// `describe frames --focus faces --match-faces` run, enforces `MAX_MATCH_FACES`
+/// before embedding or paid description requests, isolates per-frame local
+/// failures without aborting the invocation, runs UPGMA clustering, and
+/// annotates each frame's in-memory JSON (never mutating `focus-answers/`).
+pub(crate) struct DescribeFaceMatcher {
+    matcher: FaceMatcher,
+    score_threshold: f32,
+    match_threshold: f32,
+    cache_face_embeddings: bool,
+    cache_dir: Option<std::path::PathBuf>,
+    sources: Vec<String>,
+    inputs: Vec<MatchFaceInput>,
+    // Cumulative detected faces charged BEFORE embedding and never refunded on
+    // per-frame failure, so repeated failures cannot bypass MAX_MATCH_FACES.
+    attempted_faces: usize,
+    // Per source, per frame: Vec<(DetectedFace, global_face_index)>
+    frame_slots: Vec<Vec<Vec<(DetectedFace, usize)>>>,
+    // Per source, per frame: optional local matching error string
+    slot_errors: Vec<Vec<Option<String>>>,
+    frame_errors: Vec<Value>,
+    cache_hits: usize,
+    cache_misses: usize,
+}
+
+enum FrameMatchOutcome {
+    Committed(Vec<(DetectedFace, usize)>),
+    FrameError(String),
+}
+
+/// Charge `face_count` against the cumulative non-refundable face budget BEFORE
+/// running SFace embeddings or committing a frame.
+fn charge_face_budget(attempted_faces: &mut usize, face_count: usize) -> Result<()> {
+    let next = attempted_faces.saturating_add(face_count);
+    ensure!(
+        next <= MAX_MATCH_FACES,
+        "detected faces ({next}) exceed face matching limit ({MAX_MATCH_FACES}); sample less often (--interval/--every), narrow ranges, or split across fewer inputs"
+    );
+    *attempted_faces = next;
+    Ok(())
+}
+
+/// Atomic per-frame commit used by `DescribeFaceMatcher` and unit-tested
+/// directly without requiring ONNX weights. Assumes `charge_face_budget` was
+/// called before running embeddings (so failed frames do NOT refund the budget).
+fn commit_frame_outcome(
+    inputs: &mut Vec<MatchFaceInput>,
+    source_index: usize,
+    source_display: &str,
+    frame_index: usize,
+    time: f64,
+    result: Result<Vec<(DetectedFace, FaceEmbedding)>>,
+) -> Result<FrameMatchOutcome> {
+    match result {
+        Ok(pairs) => {
+            ensure!(
+                inputs.len() + pairs.len() <= MAX_MATCH_FACES,
+                "detected faces ({}) exceed face matching limit ({MAX_MATCH_FACES}); sample less often (--interval/--every), narrow ranges, or split across fewer inputs",
+                inputs.len() + pairs.len()
+            );
+            let mut slot = Vec::with_capacity(pairs.len());
+            for (face_index, (face, embedding)) in pairs.into_iter().enumerate() {
+                let global_idx = inputs.len();
+                inputs.push(MatchFaceInput {
+                    source_index,
+                    source: source_display.to_owned(),
+                    frame_index,
+                    source_time: time,
+                    face_index,
+                    bbox: face.bbox,
+                    confidence: face.confidence,
+                    embedding,
+                });
+                slot.push((face, global_idx));
+            }
+            Ok(FrameMatchOutcome::Committed(slot))
+        }
+        Err(err) => Ok(FrameMatchOutcome::FrameError(format!("{err:#}"))),
+    }
+}
+
+impl DescribeFaceMatcher {
+    pub(crate) fn new(
+        matcher: FaceMatcher,
+        score_threshold: f32,
+        match_threshold: f32,
+        cache_face_embeddings: bool,
+        cache_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            matcher,
+            score_threshold,
+            match_threshold,
+            cache_face_embeddings,
+            cache_dir,
+            sources: Vec::new(),
+            inputs: Vec::new(),
+            attempted_faces: 0,
+            frame_slots: Vec::new(),
+            slot_errors: Vec::new(),
+            frame_errors: Vec::new(),
+            cache_hits: 0,
+            cache_misses: 0,
+        }
+    }
+
+    pub(crate) fn process_source_frames(
+        &mut self,
+        detector: &FaceDetector,
+        source_display: String,
+        source_sha256: &str,
+        width: u32,
+        frames: &[(f64, &Path)],
+    ) -> Result<()> {
+        let source_index = self.sources.len();
+        self.sources.push(source_display.clone());
+        let frame_tag = format!("fit{FRAME_FIT}-w{width}-q{JPEG_QUALITY}");
+        let mut per_source = Vec::with_capacity(frames.len());
+        let mut per_source_errors = Vec::with_capacity(frames.len());
+        for (frame_index, &(time, fresh_path)) in frames.iter().enumerate() {
+            let cached = if self.cache_face_embeddings {
+                let key = face_match::embedding_cache_key(
+                    source_sha256,
+                    time,
+                    &frame_tag,
+                    self.score_threshold,
+                );
+                face_match::read_cached_embeddings(self.cache_dir.as_deref(), &key, source_sha256)
+            } else {
+                None
+            };
+            let frame_result: Result<Vec<(DetectedFace, FaceEmbedding)>> = match cached {
+                Some(entries) => {
+                    charge_face_budget(&mut self.attempted_faces, entries.len())?;
+                    self.cache_hits += 1;
+                    Ok(entries)
+                }
+                None => {
+                    if self.cache_face_embeddings {
+                        self.cache_misses += 1;
+                    }
+                    // Detect faces and charge the cumulative budget BEFORE running SFace
+                    // embeddings so excess faces abort preflight immediately, and failed
+                    // embedding/cache writes never refund the budget.
+                    let detected_res = (|| -> Result<(
+                        usize,
+                        usize,
+                        Vec<u8>,
+                        Vec<crate::face_detect::DetectedFaceWithLandmarks>,
+                    )> {
+                        let bytes = std::fs::read(fresh_path)?;
+                        let (w, h, rgb) = face_detect::decode_image_rgb(&bytes)?;
+                        let with_kps = detector.detect_rgb_with_landmarks(
+                            w,
+                            h,
+                            &rgb,
+                            self.score_threshold,
+                            DEFAULT_NMS_THRESHOLD,
+                        )?;
+                        Ok((w, h, rgb, with_kps))
+                    })();
+                    match detected_res {
+                        Ok((w, h, rgb, with_kps)) => {
+                            charge_face_budget(&mut self.attempted_faces, with_kps.len())?;
+                            (|| -> Result<Vec<(DetectedFace, FaceEmbedding)>> {
+                                let mut out = Vec::with_capacity(with_kps.len());
+                                for item in with_kps {
+                                    let emb =
+                                        self.matcher.embed_face(&rgb, w, h, &item.landmarks_px)?;
+                                    out.push((item.face, emb));
+                                }
+                                if self.cache_face_embeddings {
+                                    let key = face_match::embedding_cache_key(
+                                        source_sha256,
+                                        time,
+                                        &frame_tag,
+                                        self.score_threshold,
+                                    );
+                                    face_match::write_cached_embeddings(
+                                        self.cache_dir.as_deref(),
+                                        &key,
+                                        source_sha256,
+                                        time,
+                                        &out,
+                                    )?;
+                                }
+                                Ok(out)
+                            })()
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+            };
+            match commit_frame_outcome(
+                &mut self.inputs,
+                source_index,
+                &source_display,
+                frame_index,
+                time,
+                frame_result,
+            )? {
+                FrameMatchOutcome::Committed(slot) => {
+                    per_source.push(slot);
+                    per_source_errors.push(None);
+                }
+                FrameMatchOutcome::FrameError(message) => {
+                    self.frame_errors.push(json!({
+                        "source_index": source_index,
+                        "source": source_display,
+                        "frame_index": frame_index,
+                        "source_time": time,
+                        "error": message,
+                    }));
+                    per_source.push(Vec::new());
+                    per_source_errors.push(Some(message));
+                }
+            }
+        }
+        self.frame_slots.push(per_source);
+        self.slot_errors.push(per_source_errors);
+        Ok(())
+    }
+
+    pub(crate) fn finalize_and_annotate(
+        self,
+        per_source_frames: &mut [Vec<Value>],
+        vision_image_upload_state: Option<bool>,
+    ) -> Result<Value> {
+        let clustering =
+            face_match::cluster_faces(&self.inputs, &self.sources, self.match_threshold)?;
+        for (si, frames_json) in per_source_frames.iter_mut().enumerate() {
+            let slots = self
+                .frame_slots
+                .get(si)
+                .context("missing face matching slots for source")?;
+            let errors = self
+                .slot_errors
+                .get(si)
+                .context("missing face matching error slots for source")?;
+            for (fi, frame_val) in frames_json.iter_mut().enumerate() {
+                let Some(slot) = slots.get(fi) else {
+                    continue;
+                };
+                if let Some(Some(err_msg)) = errors.get(fi) {
+                    frame_val["face_matching_error"] = json!(err_msg);
+                    continue;
+                }
+                if let Some(focus_obj) = frame_val.get_mut("focus").and_then(Value::as_object_mut)
+                    && focus_obj.get("error").is_none()
+                {
+                    let annotated_faces: Vec<Value> = slot
+                        .iter()
+                        .map(|(face, global_idx)| {
+                            let assign = &clustering.assignments[*global_idx];
+                            json!({
+                                "box": face.bbox,
+                                "confidence": face.confidence,
+                                "source": face.source,
+                                "person": assign.person,
+                                "person_similarity": assign.person_similarity,
+                            })
+                        })
+                        .collect();
+                    focus_obj.insert("answer".into(), json!({"faces": annotated_faces}));
+                }
+            }
+        }
+        let embedding_cache_dir = if self.cache_face_embeddings {
+            Some(face_match::embedding_cache_dir(self.cache_dir.as_deref())?)
+        } else {
+            None
+        };
+        Ok(json!({
+            "enabled": true,
+            "model": ondevice::reference(ondevice::face_matcher_spec()),
+            "matcher_version": MATCHER_VERSION,
+            "metric": clustering.metric,
+            "threshold": clustering.threshold,
+            "max_faces": MAX_MATCH_FACES,
+            "method": clustering.method,
+            "counts": {
+                "sources": self.sources.len(),
+                "faces": clustering.face_count,
+                "people": clustering.person_count,
+                "frame_errors": self.frame_errors.len(),
+            },
+            "privacy": {
+                "matching_on_device_only": true,
+                "frame_images_sent_to_vision_provider": vision_image_upload_state,
+                "embeddings_emitted": false,
+                "embeddings_cached_to_disk": self.cache_face_embeddings,
+                "embedding_cache_dir": embedding_cache_dir,
+                "embedding_cache_hits": if self.cache_face_embeddings { json!(self.cache_hits) } else { Value::Null },
+                "embedding_cache_misses": if self.cache_face_embeddings { json!(self.cache_misses) } else { Value::Null },
+                "clear_cache_command": "skywrite faces clear-cache",
+            },
+            "people": clustering.people,
+            "source_pairs": clustering.source_pairs,
+            "source_pairs_truncated": clustering.source_pairs_truncated,
+            "cluster_pairs": clustering.cluster_pairs,
+            "cluster_pairs_truncated": clustering.cluster_pairs_truncated,
+            "frame_errors": self.frame_errors,
+        }))
+    }
 }
 
 /// Validate face-detector CLI flag combinations before doing any media or API work.
@@ -690,6 +1121,15 @@ impl FacePlan {
         }
     }
 
+    pub(crate) fn detector_ref(&self) -> Option<&FaceDetector> {
+        match self {
+            Self::Detected { detector, .. } | Self::CustomWithDetector { detector, .. } => {
+                detector.as_ref()
+            }
+            Self::EstimatedFaces { .. } | Self::CustomEstimated => None,
+        }
+    }
+
     pub(crate) fn uses_vlm_focus(&self) -> bool {
         !matches!(self, Self::Detected { .. })
     }
@@ -1217,5 +1657,111 @@ mod tests {
             validate_args(Some(&f), DetectorMode::Auto, Some(0.5), true).unwrap(),
             0.5
         );
+
+        let custom = focus::load(&["hands".into()], None, None).unwrap().unwrap();
+        // Multiple sources require --match-faces and disallow --transcript.
+        assert!(
+            validate_match_args(2, false, Some(&f), DetectorMode::Auto, false, None, false)
+                .is_err()
+        );
+        assert!(
+            validate_match_args(2, true, Some(&f), DetectorMode::Auto, true, None, false).is_err()
+        );
+        // --match-faces requires built-in --focus faces and cannot use --face-detector off.
+        assert!(
+            validate_match_args(1, false, None, DetectorMode::Auto, true, None, false).is_err()
+        );
+        assert!(
+            validate_match_args(
+                1,
+                false,
+                Some(&custom),
+                DetectorMode::Auto,
+                true,
+                None,
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            validate_match_args(1, false, Some(&f), DetectorMode::Off, true, None, false).is_err()
+        );
+        // --match-threshold and --cache-face-embeddings require --match-faces.
+        assert!(
+            validate_match_args(
+                1,
+                false,
+                Some(&f),
+                DetectorMode::Auto,
+                false,
+                Some(0.4),
+                false
+            )
+            .is_err()
+        );
+        assert!(
+            validate_match_args(1, false, Some(&f), DetectorMode::Auto, false, None, true).is_err()
+        );
+        // Valid combinations pass.
+        assert_eq!(
+            validate_match_args(
+                2,
+                false,
+                Some(&f),
+                DetectorMode::Auto,
+                true,
+                Some(0.4),
+                true
+            )
+            .unwrap(),
+            0.4
+        );
+    }
+
+    #[test]
+    fn commit_frame_outcome_isolates_frame_error_and_enforces_face_budget() {
+        let mut raw = [0.0f32; face_match::EMBEDDING_DIM];
+        raw[0] = 1.0;
+        let emb = FaceEmbedding::from_raw(&raw).unwrap();
+        let face = DetectedFace {
+            bbox: [0.1, 0.1, 0.4, 0.4],
+            confidence: 0.9,
+            source: "detected".to_owned(),
+        };
+        let mut inputs = Vec::new();
+        let mut attempted_faces = 0usize;
+
+        // A frame whose embedding/cache write fails after detection keeps its charged
+        // budget (never refunded) while committing zero partial inputs.
+        charge_face_budget(&mut attempted_faces, 500).unwrap();
+        let outcome = commit_frame_outcome(
+            &mut inputs,
+            0,
+            "clip.mp4",
+            0,
+            0.0,
+            Err(anyhow::anyhow!("cache write failed")),
+        )
+        .unwrap();
+        assert!(matches!(outcome, FrameMatchOutcome::FrameError(msg) if msg.contains("cache")));
+        assert!(inputs.is_empty());
+        assert_eq!(attempted_faces, 500);
+
+        // Remaining budget is MAX_MATCH_FACES - 500; charging more fails BEFORE embedding.
+        let remaining = MAX_MATCH_FACES - 500;
+        assert!(charge_face_budget(&mut attempted_faces, remaining + 1).is_err());
+        assert_eq!(attempted_faces, 500);
+
+        charge_face_budget(&mut attempted_faces, remaining).unwrap();
+        let fill: Vec<(DetectedFace, FaceEmbedding)> = (0..remaining)
+            .map(|_| (face.clone(), emb.clone()))
+            .collect();
+        let ok = commit_frame_outcome(&mut inputs, 0, "clip.mp4", 1, 1.0, Ok(fill)).unwrap();
+        assert!(matches!(ok, FrameMatchOutcome::Committed(slot) if slot.len() == remaining));
+        assert_eq!(inputs.len(), remaining);
+        assert_eq!(attempted_faces, MAX_MATCH_FACES);
+
+        // Any further face fails the non-refundable budget even though inputs.len() < MAX_MATCH_FACES.
+        assert!(charge_face_budget(&mut attempted_faces, 1).is_err());
     }
 }

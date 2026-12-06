@@ -1477,3 +1477,280 @@ fn builtin_focus_faces_uses_real_yunet_detector_caches_and_grounds_custom_focus(
         grounded["frames"][0]["focus"]["detected_faces"]
     );
 }
+
+#[test]
+fn describe_frames_match_faces_validates_flags_and_reports_dry_run_without_downloads() {
+    let env = Env::new();
+    let v1 = env.video();
+    let v2 = env.path().join("second.mp4");
+    std::fs::copy(&v1, &v2).unwrap();
+    let v2 = v2.to_str().unwrap();
+
+    // Multiple sources without --match-faces are rejected.
+    let err = env.fails(&[
+        "describe",
+        "frames",
+        &v1,
+        v2,
+        "--every",
+        "30",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+    ]);
+    assert!(err.contains("--match-faces"), "{err}");
+
+    // --match-faces requires --focus faces.
+    let err = env.fails(&[
+        "describe",
+        "frames",
+        &v1,
+        "--every",
+        "30",
+        "--model",
+        "local:vision-small",
+        "--match-faces",
+    ]);
+    assert!(err.contains("--focus faces"), "{err}");
+
+    // --match-faces cannot be combined with --face-detector off.
+    let err = env.fails(&[
+        "describe",
+        "frames",
+        &v1,
+        "--every",
+        "30",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+        "--face-detector",
+        "off",
+        "--match-faces",
+    ]);
+    assert!(err.contains("--face-detector off"), "{err}");
+
+    // --match-threshold and --cache-face-embeddings require --match-faces.
+    let err = env.fails(&[
+        "describe",
+        "frames",
+        &v1,
+        "--every",
+        "30",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+        "--match-threshold",
+        "0.4",
+    ]);
+    assert!(err.contains("--match-faces"), "{err}");
+
+    let err = env.fails(&[
+        "describe",
+        "frames",
+        &v1,
+        "--every",
+        "30",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+        "--cache-face-embeddings",
+    ]);
+    assert!(err.contains("--match-faces"), "{err}");
+
+    // Dry run with --focus faces --match-faces across 2 clips makes 0 requests/downloads.
+    let dry = env.ok(&[
+        "describe",
+        "frames",
+        &v1,
+        v2,
+        "--every",
+        "30",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+        "--match-faces",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["requests"], 0);
+    assert_eq!(dry["sources"].as_array().unwrap().len(), 2);
+    assert_eq!(dry["face_detector"]["mode"], "on");
+    assert_eq!(dry["face_matcher"]["enabled"], true);
+    assert_eq!(dry["face_matcher"]["downloaded"], false);
+    assert_eq!(dry["face_matcher"]["would_fail_without_download"], true);
+    assert_eq!(dry["face_matcher"]["embeddings_cached_to_disk"], false);
+    assert!(!env.path().join("cache/face-embeddings").exists());
+}
+
+#[test]
+#[ignore = "requires SKYWRITE_TEST_FACE_MATCH_CACHE with pinned YuNet + SFace weights"]
+fn live_describe_frames_match_faces_across_clips_attaches_people_and_keeps_privacy() {
+    let env = Env::new();
+    let src_cache = std::env::var("SKYWRITE_TEST_FACE_MATCH_CACHE")
+        .expect("set SKYWRITE_TEST_FACE_MATCH_CACHE");
+    for spec in [
+        skywrite::ondevice::face_detector_spec(),
+        skywrite::ondevice::face_matcher_spec(),
+    ] {
+        let src = Path::new(&src_cache)
+            .join("ondevice")
+            .join(spec.id)
+            .join(spec.file);
+        let dst = env
+            .path()
+            .join("cache/ondevice")
+            .join(spec.id)
+            .join(spec.file);
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::copy(&src, &dst).unwrap();
+    }
+
+    let make_clip = |fixture_name: &str, out_name: &str| -> String {
+        let img = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/faces")
+            .join(fixture_name);
+        let out = env.path().join(out_name);
+        let status = Command::new("ffmpeg")
+            .args(["-v", "error", "-loop", "1", "-i"])
+            .arg(&img)
+            .args(["-t", "1", "-r", "30", "-pix_fmt", "yuv420p"])
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        out.to_str().unwrap().to_owned()
+    };
+    let c1a = make_clip("ami_closeup_face.jpg", "c1a.mp4");
+    let c1b = make_clip("ami_closeup1_b.jpg", "c1b.mp4");
+    let c2a = make_clip("ami_closeup2_a.jpg", "c2a.mp4");
+
+    let out = env.ok(&[
+        "describe",
+        "frames",
+        &c1a,
+        &c1b,
+        &c2a,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+        "--match-faces",
+    ]);
+    assert_eq!(out["counts"]["sources"], 3);
+    assert_eq!(out["face_matching"]["enabled"], true);
+    assert_eq!(out["face_matching"]["counts"]["people"], 2, "{out}");
+    assert_eq!(out["face_matching"]["counts"]["frame_errors"], 0);
+    assert_eq!(out["face_matching"]["frame_errors"], json!([]));
+    assert_eq!(
+        out["face_matching"]["privacy"]["matching_on_device_only"],
+        true
+    );
+    assert_eq!(
+        out["face_matching"]["privacy"]["frame_images_sent_to_vision_provider"],
+        true
+    );
+    assert_eq!(out["face_matching"]["privacy"]["embeddings_emitted"], false);
+    assert_eq!(
+        out["face_matching"]["privacy"]["embeddings_cached_to_disk"],
+        false
+    );
+    assert!(!env.path().join("cache/face-embeddings").exists());
+
+    let p0 = out["sources"][0]["frames"][0]["focus"]["answer"]["faces"][0]["person"]
+        .as_str()
+        .unwrap();
+    let p1 = out["sources"][1]["frames"][0]["focus"]["answer"]["faces"][0]["person"]
+        .as_str()
+        .unwrap();
+    let p2 = out["sources"][2]["frames"][0]["focus"]["answer"]["faces"][0]["person"]
+        .as_str()
+        .unwrap();
+    assert_eq!(p0, p1);
+    assert_ne!(p0, p2);
+
+    // Cached rerun makes 0 vision-model requests and reports frame_images_sent_to_vision_provider: false.
+    let cached_out = env.ok(&[
+        "describe",
+        "frames",
+        &c1a,
+        &c1b,
+        &c2a,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+        "--match-faces",
+    ]);
+    assert_eq!(cached_out["requests"], 0);
+    assert_eq!(
+        cached_out["face_matching"]["privacy"]["frame_images_sent_to_vision_provider"],
+        false
+    );
+
+    // Partial-source failure: prime c1b's description cache via combined focus (which
+    // `local:plain-500` allows), then run `--focus faces --match-faces` across [c1a, c1b].
+    // Source 0 (`c1a`) fails every description request (HTTP 500), while source 1 (`c1b`)
+    // succeeds from cache; the invocation must aggregate failures across all sources and
+    // still return the combined multi-source report with face matching.
+    env.ok(&[
+        "describe",
+        "frames",
+        &c1b,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:plain-500",
+        "--focus",
+        "is anyone smiling?",
+    ]);
+    let partial = env.ok(&[
+        "describe",
+        "frames",
+        &c1a,
+        &c1b,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:plain-500",
+        "--focus",
+        "faces",
+        "--match-faces",
+    ]);
+    assert_eq!(partial["counts"]["failed"], 1, "{partial}");
+    assert_eq!(partial["counts"]["cached"], 1, "{partial}");
+    assert_eq!(partial["requests"], 0);
+    // HTTP 500 still transmitted the frame image to the vision provider!
+    assert_eq!(
+        partial["face_matching"]["privacy"]["frame_images_sent_to_vision_provider"], true,
+        "{partial}"
+    );
+    assert!(partial["sources"][0]["frames"][0]["error"].is_string());
+    assert!(partial["sources"][1]["frames"][0]["description"].is_object());
+    assert_eq!(partial["face_matching"]["counts"]["people"], 1);
+
+    // Ensure neither the JSON report nor cached focus-answers contain raw embeddings or person labels.
+    let serialized = serde_json::to_string(&out).unwrap();
+    assert!(!serialized.contains("\"embedding\""));
+    assert!(!serialized.contains("\"landmarks\""));
+    for entry in std::fs::read_dir(env.path().join("cache/focus-answers")).unwrap() {
+        let content = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!content.contains("\"embedding\""));
+        assert!(!content.contains("\"person\""));
+    }
+}

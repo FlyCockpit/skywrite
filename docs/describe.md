@@ -35,9 +35,12 @@ skywrite describe cache interview.mp4
 ```
 
 Each frame is described independently from one still (fit to 768 px). Frames are
-chosen on the source's absolute frame grid (`--every N` keeps frames whose number is
-a multiple of N; `--interval S` keeps the first decoded frame of each S-second bucket
-aligned to the source's first video frame). Empty buckets across timestamp gaps
+chosen on the source's absolute frame grid (`--every N` selects frames on the
+source's average-frame-rate grid whose rounded index is a multiple of N, falling
+back to decoded frame index when rate metadata is absent — for variable-frame-rate
+clips prefer `--interval`; `--interval S` keeps the first decoded frame of each
+S-second bucket aligned to the source's first video frame). Empty buckets across
+timestamp gaps
 yield no frame; a range starting after a bucket's first frame skips that bucket. Thus a
 dense pass reuses every frame an earlier survey already described. Results are
 cached per source content hash, exact presentation time, model, prompt version and
@@ -165,6 +168,63 @@ survey), `--focus faces` with the on-device detector makes zero vision-model
 requests (`would_request: 0`) and needs no API key. `skywrite doctor` reports
 the detector's installation, SHA-256 verification status, and pre-fetch command
 under `face_detector`.
+
+### Opt-in on-device face matching (`--match-faces` and `skywrite faces`)
+
+Face matching answers "is the same person in these assets or frames?" and is
+**separate from face detection and off by default**.
+
+- **Standalone (no vision model, no API key, accepts both videos and still images):**
+  ```sh
+  # Pre-fetch both pinned models once for offline use
+  skywrite models download ondevice:yunet-2023mar
+  skywrite models download ondevice:sface-2021dec
+
+  # Group faces across multiple clips and/or still images into per-run p1, p2, ... labels
+  skywrite faces match clip1.mp4 clip2.mp4 portrait.jpg --interval 1 -o people.json
+
+  # Compare two specific assets directly (`same_person`, `best_similarity`, `shared_people`)
+  skywrite faces compare reference.jpg interview.mp4 --interval 1 -o compare.json
+
+  # Delete any opt-in cached face embeddings
+  skywrite faces clear-cache
+  ```
+- **Combined with frame descriptions:** add `--match-faces` alongside
+  `--focus faces` on `skywrite describe frames` (accepting one or multiple video
+  files in one invocation):
+  ```sh
+  skywrite describe frames clip1.mp4 clip2.mp4 --interval 1 --focus faces --match-faces --yes -o matched.json
+  ```
+  Each frame's `focus.answer.faces[]` entry receives per-run `person` (`p1`,
+  `p2`, …) and `person_similarity`, and the top-level `face_matching` object
+  reports `people[]`, `source_pairs[]`, `cluster_pairs[]`, and `privacy`.
+  Matching requires on-device YuNet landmarks (`--face-detector off` is refused,
+  and `--match-faces` never uses vision-model box estimates).
+
+**Model, metric, and threshold:** matching runs pure-Rust OpenCV Zoo SFace FP32
+(`ondevice:sface-2021dec`, 39 MB, Apache-2.0, SHA-256 verified) on 112×112 RGB
+faces aligned from YuNet's 5 landmarks via Umeyama similarity transform, then
+clusters L2-normalized 128-D embeddings using UPGMA average-linkage clustering
+on cosine similarity. The default `--match-threshold` is `0.363` (published
+OpenCV Zoo SFace LFW threshold at 0.9940 accuracy, Zhong et al., IEEE TIP 2021).
+On first use without pre-fetched weights, interactive terminals show a consent
+prompt naming the model ID, size, license, pinned URL, and cache path; pass
+`--yes` to auto-approve when online, or pre-fetch with `skywrite models download`.
+`skywrite doctor` reports status under `face_matcher`.
+
+**Biometric privacy (including Illinois BIPA):**
+- Face matching (YuNet 5-point landmarks, 128-D SFace embeddings, cosine clustering; up to 2,000 detected faces per run, enforced before paid description requests) runs 100% on-device with zero telemetry.
+- With standalone `skywrite faces match` and `skywrite faces compare`, **no frame images leave the device either** (zero network inference, no API key). With `skywrite describe frames --focus faces --match-faces`, face matching stays strictly on-device, while uncached general frame descriptions still send extracted frame images to your configured vision-model provider (reported explicitly in `face_matching.privacy.frame_images_sent_to_vision_provider`). Use `skywrite faces match` or `skywrite faces compare` whenever you want zero-upload local matching.
+- Raw 128-D embeddings and 5-point landmarks are **never** emitted in JSON
+  output or logs, and per-run `person` labels are **never** written into
+  `focus-answers/`.
+- By default, embeddings live strictly in memory for the single command and are
+  **never** written to disk. Only if you explicitly pass `--cache-face-embeddings`
+  are embeddings cached locally under `<cache>/face-embeddings/` (mode
+  `0700`/`0600`). Clear that directory anytime with `skywrite faces clear-cache`
+  (add `--cache-dir DIR` if using a custom cache). Remove model weights
+  separately with `skywrite models remove ondevice:sface-2021dec` and
+  `skywrite models remove ondevice:yunet-2023mar`.
 
 ### Exact shapes: `--focus-schema`
 

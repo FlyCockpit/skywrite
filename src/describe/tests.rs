@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 #[test]
 fn frames_send_fresh_extraction_after_cache_image_is_replaced() {
@@ -33,7 +34,7 @@ fn frames_send_fresh_extraction_after_cache_image_is_replaced() {
         .join("exact-frames")
         .join(format!("{:015.6}-w{FRAME_FIT}.jpg", 0.0));
     let args = FrameArgs {
-        source: video,
+        source: vec![video],
         start: 0.0,
         duration: None,
         around: None,
@@ -45,6 +46,9 @@ fn frames_send_fresh_extraction_after_cache_image_is_replaced() {
         focus: FocusArgs::default(),
         face_detector: crate::face_detect::DetectorMode::Auto,
         face_threshold: None,
+        match_faces: false,
+        match_threshold: None,
+        cache_face_embeddings: false,
         yes: false,
         model: Some("fixture/frames".into()),
         max_frames: 1,
@@ -226,4 +230,145 @@ fn need_follows_what_is_cached() {
     assert_eq!(need(false, true, false), Need::Combined);
     assert_eq!(need(false, true, true), Need::Plain);
     assert_eq!(need(false, false, false), Need::Plain);
+}
+
+#[test]
+fn image_upload_state_distinguishes_none_confirmed_and_transport_uncertainty() {
+    assert_eq!(classify_image_upload_state(0, 0), Some(false));
+    assert_eq!(classify_image_upload_state(1, 1), Some(true));
+    assert_eq!(classify_image_upload_state(2, 1), Some(true));
+    assert_eq!(classify_image_upload_state(1, 0), None);
+
+    let with_img = json!([
+        {"role": "user", "content": [
+            {"type": "text", "text": "describe"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAA"}}
+        ]}
+    ]);
+    let text_only = json!([
+        {"role": "user", "content": [{"type": "text", "text": "describe"}]}
+    ]);
+    assert!(messages_contain_image(&with_img));
+    assert!(!messages_contain_image(&text_only));
+}
+
+#[test]
+fn asker_tracks_pre_send_closed_socket_and_http_error_upload_outcomes() {
+    use std::io::{Read, Write};
+    let image_msg = json!([
+        {"role": "user", "content": [
+            {"type": "text", "text": "describe"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAA"}}
+        ]}
+    ]);
+
+    // 1. Pre-send failure (>24 MiB or refused port) must report Some(false), NOT true.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let dead_provider = crate::providers::Provider {
+        name: "dead".into(),
+        base_url: format!("http://127.0.0.1:{dead_port}/v1"),
+        key_env: None,
+        headers: Default::default(),
+        timeout: Duration::from_secs(5),
+    };
+    let dead_client = openrouter::Client::new(&dead_provider, None).unwrap();
+    let dead_asker = Asker::new(Some(&dead_client), "m");
+    let mut spend = Spend::default();
+    assert!(
+        dead_asker
+            .ask(
+                image_msg.clone(),
+                json!({"type": "json_object"}),
+                64,
+                &mut spend
+            )
+            .is_err()
+    );
+    assert_eq!(dead_asker.image_upload_state(), Some(false));
+
+    // 1b. Invalid request header (newline in header value) fails at build time -> NotSent (Some(false)).
+    let bad_hdr_provider = crate::providers::Provider {
+        name: "badhdr".into(),
+        base_url: "http://127.0.0.1:9/v1".into(),
+        key_env: None,
+        headers: std::collections::BTreeMap::from([("X-Test".to_owned(), "bad\nvalue".to_owned())]),
+        timeout: Duration::from_secs(5),
+    };
+    let bad_hdr_client = openrouter::Client::new(&bad_hdr_provider, None).unwrap();
+    let bad_hdr_asker = Asker::new(Some(&bad_hdr_client), "m");
+    assert!(
+        bad_hdr_asker
+            .ask(
+                image_msg.clone(),
+                json!({"type": "json_object"}),
+                64,
+                &mut spend
+            )
+            .is_err()
+    );
+    assert_eq!(bad_hdr_asker.image_upload_state(), Some(false));
+
+    // 2. Server accepts socket and closes immediately without an HTTP response -> Uncertain (None).
+    let drop_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let drop_port = drop_listener.local_addr().unwrap().port();
+    let drop_server = std::thread::spawn(move || {
+        let (mut stream, _) = drop_listener.accept().unwrap();
+        let mut buf = [0u8; 512];
+        let _ = stream.read(&mut buf);
+        drop(stream);
+    });
+    let drop_provider = crate::providers::Provider {
+        name: "drop".into(),
+        base_url: format!("http://127.0.0.1:{drop_port}/v1"),
+        key_env: None,
+        headers: Default::default(),
+        timeout: Duration::from_secs(5),
+    };
+    let drop_client = openrouter::Client::new(&drop_provider, None).unwrap();
+    let drop_asker = Asker::new(Some(&drop_client), "m");
+    assert!(
+        drop_asker
+            .ask(
+                image_msg.clone(),
+                json!({"type": "json_object"}),
+                64,
+                &mut spend
+            )
+            .is_err()
+    );
+    drop_server.join().unwrap();
+    assert_eq!(drop_asker.image_upload_state(), None);
+
+    // 3. Server responds with HTTP 500 -> Confirmed upload (Some(true)).
+    let err_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let err_port = err_listener.local_addr().unwrap().port();
+    let err_server = std::thread::spawn(move || {
+        let (mut stream, _) = err_listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        let body = r#"{"error":{"message":"boom"}}"#;
+        let resp = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+    let err_provider = crate::providers::Provider {
+        name: "err".into(),
+        base_url: format!("http://127.0.0.1:{err_port}/v1"),
+        key_env: None,
+        headers: Default::default(),
+        timeout: Duration::from_secs(5),
+    };
+    let err_client = openrouter::Client::new(&err_provider, None).unwrap();
+    let err_asker = Asker::new(Some(&err_client), "m");
+    assert!(
+        err_asker
+            .ask(image_msg, json!({"type": "json_object"}), 64, &mut spend)
+            .is_err()
+    );
+    err_server.join().unwrap();
+    assert_eq!(err_asker.image_upload_state(), Some(true));
 }

@@ -115,3 +115,84 @@ fn audio_finishing_help_states_the_mono_upmix() {
         );
     }
 }
+
+#[test]
+fn faces_help_discloses_privacy_bipa_threshold_and_cache_clearing() {
+    assert_has(
+        &help(&[]),
+        &[
+            "faces",
+            "skywrite faces match",
+            "skywrite faces compare",
+            "skywrite faces clear-cache",
+        ],
+    );
+    assert_has(
+        &help(&["faces"]),
+        &[
+            "Illinois BIPA",
+            "ondevice:yunet-2023mar",
+            "ondevice:sface-2021dec",
+            "NEVER written to disk",
+            "--cache-face-embeddings",
+            "skywrite faces clear-cache",
+            "match",
+            "compare",
+            "clear-cache",
+        ],
+    );
+    assert_has(
+        &help(&["faces", "match"]),
+        &[
+            "0.363",
+            "p1",
+            "p2",
+            "Illinois BIPA",
+            "NEVER emitted",
+            "NEVER written to disk",
+            "--cache-face-embeddings",
+            "skywrite faces clear-cache",
+            "skywrite models download ondevice:sface-2021dec",
+            "--match-threshold",
+            "--face-threshold",
+            "--yes",
+            "Examples:",
+        ],
+    );
+    assert_has(
+        &help(&["faces", "compare"]),
+        &[
+            "same_person",
+            "0.363",
+            "Illinois BIPA",
+            "NEVER emitted",
+            "--cache-face-embeddings",
+            "skywrite faces clear-cache",
+            "Examples:",
+        ],
+    );
+    assert_has(
+        &help(&["faces", "clear-cache"]),
+        &[
+            "face-embeddings",
+            "symlinks are refused",
+            "--cache-dir",
+            "Examples:",
+        ],
+    );
+    assert_has(
+        &help(&["describe", "frames"]),
+        &[
+            "--match-faces",
+            "--match-threshold",
+            "--cache-face-embeddings",
+            "0.363",
+            "Illinois BIPA",
+            "configured vision-model provider",
+            "average-frame-rate grid",
+            "variable-frame-rate",
+            "skywrite faces clear-cache",
+            "skywrite faces match",
+        ],
+    );
+}
