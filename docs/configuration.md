@@ -302,6 +302,4 @@ skywrite models remove ondevice:parakeet-tdt-0.6b-v3      # frees the disk space
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); the attribution is
   shown wherever the model is listed (`models list --provider ondevice`, the
   `ondevice_models` of `models list --task transcription`, and `doctor`).
-- **Building from source.** The engine needs cmake and a C++ compiler. `cargo build
-  --no-default-features` leaves it out; `ondevice:` models then report that the
-  engine is missing.
+- **Building from source.** The transcription engine needs cmake and a C++ compiler. `cargo build --no-default-features` leaves it out; `ondevice:` transcription models then report that the engine is missing. The on-device face detector (`ondevice:yunet-2023mar`, OpenCV Zoo YuNet, 233 KB, MIT license) uses pure-Rust `tract-onnx`, requires no C++ compiler or system library, and is pre-fetched with `skywrite models download ondevice:yunet-2023mar` (status shown in `skywrite doctor` under `face_detector`).

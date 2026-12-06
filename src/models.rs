@@ -29,8 +29,25 @@ pub fn task_parser() -> clap::builder::PossibleValuesParser {
         }
     }))
 }
+pub fn list_task_parser() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(
+        TASKS
+            .iter()
+            .copied()
+            .chain(std::iter::once("face-detection"))
+            .map(|task| {
+                let value = clap::builder::PossibleValue::new(task);
+                match task {
+                    "image-generation" => value.alias("image"),
+                    "video-generation" => value.alias("video"),
+                    "speech-generation" => value.alias("speech"),
+                    "music-generation" => value.alias("music"),
+                    _ => value,
+                }
+            }),
+    )
+}
 pub fn task_environment(task: &str) -> Result<String> {
-    let task = canonical_task(task)?;
     Ok(format!(
         "SKYWRITE_{}_MODEL",
         task.replace('-', "_").to_uppercase()
@@ -127,7 +144,7 @@ pub fn resolve_target(task: &str, explicit: Option<&str>) -> Result<crate::provi
         selection.task, selection.environment_variable, selection.task
     ))?;
     let target = crate::providers::resolve_reference(&reference)?;
-    crate::providers::check_task(&selection.task, &target.provider)?;
+    crate::providers::check_target_task(&selection.task, &target)?;
     Ok(target)
 }
 
@@ -282,17 +299,22 @@ pub fn list(options: &ListOptions<'_>) -> Result<Value> {
     if let Some(name) = options.provider {
         let provider = crate::providers::get(name)?;
         if provider.is_ondevice() {
-            if let Some(task) = options.task {
-                crate::providers::check_task(canonical_task(task)?, &provider)?;
-            }
-            let mut listed = crate::ondevice::list(options.cache_dir, options.search)?;
-            // On-device models take audio in and give text out.
-            if options.input.is_some_and(|m| m != "audio")
-                || options.output.is_some_and(|m| m != "text")
-            {
-                listed["models"] = json!([]);
-            }
-            return Ok(listed);
+            let task = match options.task {
+                Some("face-detection") => Some("face-detection"),
+                Some(task) => {
+                    let canonical = canonical_task(task)?;
+                    crate::providers::check_task(canonical, &provider)?;
+                    Some(canonical)
+                }
+                None => None,
+            };
+            return crate::ondevice::list_filtered(
+                options.cache_dir,
+                options.search,
+                task,
+                options.input,
+                options.output,
+            );
         }
         if !provider.is_openrouter() {
             return list_custom(options, &provider);
@@ -300,7 +322,14 @@ pub fn list(options: &ListOptions<'_>) -> Result<Value> {
     }
     let mut sources = Vec::new();
     let mut data = Vec::new();
-    let task = options.task.map(canonical_task).transpose()?;
+    let task = match options.task {
+        Some("face-detection") => {
+            bail!(
+                "face-detection is served only by provider ondevice; run `skywrite models list --provider ondevice --task face-detection`"
+            );
+        }
+        other => other.map(canonical_task).transpose()?,
+    };
     if task.is_none()
         || matches!(
             task,
@@ -445,8 +474,14 @@ pub fn list(options: &ListOptions<'_>) -> Result<Value> {
         && options.input.is_none_or(|m| m == "audio")
         && options.output.is_none_or(|m| m == "text")
     {
-        result["ondevice_models"] =
-            crate::ondevice::list(options.cache_dir, options.search)?["models"].take();
+        result["ondevice_models"] = crate::ondevice::list_filtered(
+            options.cache_dir,
+            options.search,
+            Some("transcription"),
+            None,
+            None,
+        )?["models"]
+            .take();
     }
     Ok(result)
 }
@@ -454,7 +489,14 @@ pub fn list(options: &ListOptions<'_>) -> Result<Value> {
 /// A custom provider's `/models` lists IDs; capabilities are reported only
 /// when the catalog states them, never guessed from names.
 fn list_custom(options: &ListOptions<'_>, provider: &crate::providers::Provider) -> Result<Value> {
-    let task = options.task.map(canonical_task).transpose()?;
+    let task = match options.task {
+        Some("face-detection") => {
+            bail!(
+                "face-detection is served only by provider ondevice; run `skywrite models list --provider ondevice --task face-detection`"
+            );
+        }
+        other => other.map(canonical_task).transpose()?,
+    };
     if let Some(task) = task {
         crate::providers::check_task(task, provider)?;
     }

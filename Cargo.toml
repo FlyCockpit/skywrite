@@ -49,6 +49,12 @@ async-trait = "0.1"
 # models then report that the engine is missing.
 transcribe-cpp = { version = "=0.4.2", default-features = false, optional = true }
 
+# Pure-Rust ONNX inference for the on-device YuNet face detector (MIT/Apache-2.0).
+tract-onnx = { version = "=0.23.11", default-features = false }
+# Already in the dependency tree via takumi; decode frame JPEGs and fixture PNGs.
+zune-jpeg = "0.5"
+png = "0.18"
+
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 transcribe-cpp = { version = "=0.4.2", default-features = false, features = ["metal"], optional = true }
 

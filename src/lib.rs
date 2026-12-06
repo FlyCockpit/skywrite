@@ -47,5 +47,6 @@ pub mod color;
 pub mod review;
 
 pub mod describe;
+pub mod face_detect;
 
 pub mod import;

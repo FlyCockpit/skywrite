@@ -4,6 +4,12 @@ All notable changes to Skywrite are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Pure-Rust on-device face detection engine (`src/face_detect.rs`, `tract-onnx` 0.23.11) with pinned OpenCV Zoo YuNet weights (`ondevice:yunet-2023mar`, 233 KB, MIT license, SHA-256 verified before publication and before every load). Pre-fetch with `skywrite models download ondevice:yunet-2023mar`, inspect with `skywrite models list --provider ondevice` and `skywrite doctor` (`face_detector`), and remove with `skywrite models remove ondevice:yunet-2023mar`.
+
 ## 1.0.0 - 2026-12-05
 
 ### Security

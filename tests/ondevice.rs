@@ -83,21 +83,34 @@ fn ondevice_is_a_reserved_built_in_transcription_provider() {
         .iter()
         .find(|p| p["name"] == "ondevice")
         .expect("ondevice listed");
-    assert_eq!(ondevice["tasks"], serde_json::json!(["transcription"]));
+    assert_eq!(
+        ondevice["tasks"],
+        serde_json::json!(["transcription", "face-detection"])
+    );
     assert_eq!(ondevice["builtin"], true);
     assert!(
         env.fails(&["providers", "remove", "ondevice"])
             .contains("cannot be removed")
     );
-    // Selected like any transcription model; refused for other tasks.
+    // Selected like any transcription model; refused for other tasks, and face-detection model refused for transcription.
     let saved = env.ok(&["defaults", "transcription", "set", MODEL]);
     assert_eq!(saved["model"], MODEL, "{saved}");
+    let error = env.fails(&["defaults", "transcription", "set", "ondevice:yunet-2023mar"]);
+    assert!(
+        error.contains("face-detection model, not transcription"),
+        "{error}"
+    );
     let error = env.fails(&["defaults", "analysis", "set", MODEL]);
     assert!(
         error.contains("on-device transcription models only"),
         "{error}"
     );
     let video = env.media("tone.wav", "sine=f=440:d=1");
+    let error = env.fails(&["transcribe", &video, "--model", "ondevice:yunet-2023mar"]);
+    assert!(
+        error.contains("face-detection model, not transcription"),
+        "{error}"
+    );
     let error = env.fails(&[
         "describe", "frames", &video, "--every", "1", "--model", MODEL,
     ]);
@@ -126,13 +139,45 @@ fn listing_shows_status_size_and_attribution_without_network() {
             .unwrap()
             .starts_with(env.cache().to_str().unwrap())
     );
-    let other = env.ok(&[
+    let image_models = env.ok(&[
         "models",
         "list",
         "--provider",
         "ondevice",
         "--input",
         "image",
+    ]);
+    assert_eq!(image_models["models"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        image_models["models"][0]["reference"],
+        "ondevice:yunet-2023mar"
+    );
+    assert_eq!(image_models["models"][0]["license"], "MIT");
+    assert_eq!(image_models["models"][0]["bytes"], 232_589u64);
+    let face_task = env.ok(&[
+        "models",
+        "list",
+        "--provider",
+        "ondevice",
+        "--task",
+        "face-detection",
+    ]);
+    assert_eq!(face_task["models"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        face_task["models"][0]["reference"],
+        "ondevice:yunet-2023mar"
+    );
+    assert!(
+        env.fails(&["models", "list", "--task", "face-detection"])
+            .contains("provider ondevice")
+    );
+    let other = env.ok(&[
+        "models",
+        "list",
+        "--provider",
+        "ondevice",
+        "--input",
+        "video",
     ]);
     assert_eq!(other["models"], serde_json::json!([]));
     let error = env.fails(&[

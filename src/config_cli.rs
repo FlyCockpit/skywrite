@@ -77,7 +77,7 @@ fn describe(task: &str, saved: &BTreeMap<String, String>, providers: &Providers)
             if let Some(model) = &selection.model {
                 let target = crate::providers::resolve(model, providers)
                     .with_context(|| format!("{} model {model}", selection.source))?;
-                crate::providers::check_task(task, &target.provider)?;
+                crate::providers::check_target_task(task, &target)?;
             }
             Ok(selection)
         });

@@ -303,7 +303,7 @@ pub fn resolve(reference: &str, configured: &BTreeMap<String, ProviderConfig>) -
 pub fn check_task(task: &str, provider: &Provider) -> Result<()> {
     if provider.is_ondevice() && task != "transcription" {
         bail!(
-            "provider {} runs on-device transcription models only, not {task}",
+            "provider {} runs on-device transcription models only for --model selection, not {task}",
             provider.name
         );
     }
@@ -313,6 +313,23 @@ pub fn check_task(task: &str, provider: &Provider) -> Result<()> {
             provider.name,
             PORTABLE_TASKS.join(", ")
         );
+    }
+    Ok(())
+}
+
+/// Checks both the provider and (for pinned on-device models) that the specific
+/// model serves `task`.
+pub fn check_target_task(task: &str, target: &ModelRef) -> Result<()> {
+    check_task(task, &target.provider)?;
+    if target.provider.is_ondevice() {
+        let spec = crate::ondevice::spec(&target.model)?;
+        if spec.task != task {
+            bail!(
+                "{} is an on-device {} model, not {task}",
+                target.reference(),
+                spec.task
+            );
+        }
     }
     Ok(())
 }

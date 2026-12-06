@@ -1,9 +1,12 @@
-//! The built-in `ondevice` transcription provider: NVIDIA Parakeet TDT run
-//! in-process by transcribe.cpp (ggml), so audio never leaves the machine and
-//! no key or account is involved. Model files are downloaded only by an
-//! explicit `skywrite models download` (or `transcribe --download`) from a
-//! pinned URL, checked against a pinned size and SHA-256, and kept in the
-//! shared cache until `skywrite models remove`.
+//! Built-in `ondevice` models that run in-process, so media never leaves the
+//! computer and no key or account is involved:
+//! - `ondevice:parakeet-tdt-0.6b-v3` (transcription via transcribe.cpp / ggml)
+//! - `ondevice:yunet-2023mar` (face detection via pure-Rust tract-onnx)
+//!
+//! Model files are downloaded only by explicit consent (`skywrite models
+//! download`, `transcribe --download`, or `describe frames --yes` / prompt)
+//! from a pinned URL, checked against a pinned size and SHA-256, and kept in
+//! the shared cache until `skywrite models remove`.
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,12 +15,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const PROVIDER: &str = "ondevice";
+pub const FACE_DETECTOR_ID: &str = "yunet-2023mar";
 
 /// One downloadable on-device model. Everything that decides the bytes is pinned.
 #[derive(Debug)]
 pub struct Spec {
     pub id: &'static str,
     pub name: &'static str,
+    pub task: &'static str,
+    pub input_modality: &'static str,
+    pub output_modality: &'static str,
     pub file: &'static str,
     pub url: &'static str,
     pub bytes: u64,
@@ -28,21 +35,58 @@ pub struct Spec {
     pub languages: &'static [&'static str],
 }
 
-pub const MODELS: &[Spec] = &[Spec {
-    id: "parakeet-tdt-0.6b-v3",
-    name: "NVIDIA Parakeet TDT 0.6B v3 (Q8_0 GGUF)",
-    file: "parakeet-tdt-0.6b-v3-Q8_0.gguf",
-    url: "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/85ac09ea12fc4b1112fa76810059364bc6adc9de/parakeet-tdt-0.6b-v3-Q8_0.gguf",
-    bytes: 739_508_576,
-    sha256: "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7",
-    source: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
-    license: "CC-BY-4.0",
-    attribution: "Parakeet TDT 0.6B v3 by NVIDIA (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). GGUF Q8_0 conversion by handy-computer for transcribe.cpp; quantized from the original weights.",
-    languages: &[
-        "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv",
-        "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
-    ],
-}];
+pub const MODELS: &[Spec] = &[
+    Spec {
+        id: "parakeet-tdt-0.6b-v3",
+        name: "NVIDIA Parakeet TDT 0.6B v3 (Q8_0 GGUF)",
+        task: "transcription",
+        input_modality: "audio",
+        output_modality: "text",
+        file: "parakeet-tdt-0.6b-v3-Q8_0.gguf",
+        url: "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/85ac09ea12fc4b1112fa76810059364bc6adc9de/parakeet-tdt-0.6b-v3-Q8_0.gguf",
+        bytes: 739_508_576,
+        sha256: "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7",
+        source: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+        license: "CC-BY-4.0",
+        attribution: "Parakeet TDT 0.6B v3 by NVIDIA (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). GGUF Q8_0 conversion by handy-computer for transcribe.cpp; quantized from the original weights.",
+        languages: &[
+            "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt",
+            "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
+        ],
+    },
+    Spec {
+        id: FACE_DETECTOR_ID,
+        name: "OpenCV Zoo YuNet Face Detector (2023mar ONNX)",
+        task: "face-detection",
+        input_modality: "image",
+        output_modality: "json",
+        file: "face_detection_yunet_2023mar.onnx",
+        url: "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+        bytes: 232_589,
+        sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        source: "https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet",
+        license: "MIT",
+        attribution: "YuNet face detection model (face_detection_yunet_2023mar.onnx) by Shiqi Yu / OpenCV Zoo (https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), licensed MIT.",
+        languages: &[],
+    },
+];
+
+pub fn face_detector_spec() -> &'static Spec {
+    MODELS
+        .iter()
+        .find(|spec| spec.id == FACE_DETECTOR_ID)
+        .expect("pinned face detector spec")
+}
+
+pub fn format_size(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{} MB", bytes.div_ceil(1_000_000))
+    } else if bytes >= 1_000 {
+        format!("{} KB", bytes.div_ceil(1_000))
+    } else {
+        format!("{bytes} B")
+    }
+}
 
 /// Stalls longer than this abort a download; a resumed run continues it.
 const READ_STALL: Duration = Duration::from_secs(60);
@@ -303,14 +347,38 @@ fn regular_len(path: &Path) -> Result<Option<u64>> {
     }
 }
 
+/// Typed error for network/transport/availability failures during a model
+/// download, distinct from integrity refusals (size/SHA-256 mismatch, symlink,
+/// bad range). Callers may fall back only on this error type.
+#[derive(Debug)]
+pub struct NetworkDownloadError(pub String);
+
+impl std::fmt::Display for NetworkDownloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NetworkDownloadError {}
+
 fn not_downloaded(spec: &Spec) -> String {
-    format!(
-        "on-device model {} is not downloaded ({} MB, {} licence). Download it once with `skywrite models download {}`, or add --download to this transcribe command; after that transcription works offline",
-        reference(spec),
-        spec.bytes / 1_000_000,
-        spec.license,
-        reference(spec)
-    )
+    if spec.task == "face-detection" {
+        format!(
+            "on-device face detector {} is not downloaded ({}, {} licence). Pre-fetch it once with `skywrite models download {}`; after that face detection works offline",
+            reference(spec),
+            format_size(spec.bytes),
+            spec.license,
+            reference(spec)
+        )
+    } else {
+        format!(
+            "on-device model {} is not downloaded ({}, {} licence). Download it once with `skywrite models download {}`, or add --download to this transcribe command; after that transcription works offline",
+            reference(spec),
+            format_size(spec.bytes),
+            spec.license,
+            reference(spec)
+        )
+    }
 }
 
 /// Catalog entry with local status; reads only file metadata.
@@ -318,12 +386,14 @@ pub fn describe(spec: &Spec, cache_dir: Option<&Path>) -> Result<Value> {
     let path = model_path(spec, cache_dir)?;
     let present = regular_len(&path)?;
     let partial = regular_len(&part_path(&path))?;
-    Ok(json!({
+    let mut entry = json!({
         "id": spec.id,
         "reference": reference(spec),
         "provider": PROVIDER,
         "name": spec.name,
-        "task": "transcription",
+        "task": spec.task,
+        "input_modality": spec.input_modality,
+        "output_modality": spec.output_modality,
         "downloaded": present == Some(spec.bytes),
         "path": path,
         "bytes": spec.bytes,
@@ -333,16 +403,45 @@ pub fn describe(spec: &Spec, cache_dir: Option<&Path>) -> Result<Value> {
         "source": spec.source,
         "license": spec.license,
         "attribution": spec.attribution,
-        "languages": spec.languages,
-        "word_timestamps": "model token timings (80 ms encoder frames)",
-        "engine": engine_summary(),
-        "pricing_note": "Free: runs on this computer. Audio never leaves it; the only network use is the explicit model download.",
-    }))
+    });
+    if spec.task == "transcription" {
+        entry["languages"] = json!(spec.languages);
+        entry["word_timestamps"] = json!("model token timings (80 ms encoder frames)");
+        entry["engine"] = engine_summary();
+        entry["pricing_note"] = json!(
+            "Free: runs on this computer. Audio never leaves it; the only network use is the explicit model download."
+        );
+    } else {
+        entry["engine"] = face_engine_summary();
+        entry["pricing_note"] = json!(
+            "Free: runs on this computer. Frames never leave it; the only network use is the explicit model download."
+        );
+    }
+    Ok(entry)
 }
 
 pub fn list(cache_dir: Option<&Path>, search: Option<&str>) -> Result<Value> {
+    list_filtered(cache_dir, search, None, None, None)
+}
+
+pub fn list_filtered(
+    cache_dir: Option<&Path>,
+    search: Option<&str>,
+    task: Option<&str>,
+    input: Option<&str>,
+    output: Option<&str>,
+) -> Result<Value> {
     let mut models = Vec::new();
     for spec in MODELS {
+        if task.is_some_and(|wanted| spec.task != wanted) {
+            continue;
+        }
+        if input.is_some_and(|wanted| spec.input_modality != wanted) {
+            continue;
+        }
+        if output.is_some_and(|wanted| spec.output_modality != wanted) {
+            continue;
+        }
         if search.is_some_and(|s| !spec.id.contains(&s.to_lowercase())) {
             continue;
         }
@@ -351,7 +450,7 @@ pub fn list(cache_dir: Option<&Path>, search: Option<&str>) -> Result<Value> {
     Ok(json!({
         "version": 1,
         "provider": provider_summary(),
-        "task": "transcription",
+        "task": task,
         "models": models,
         "network_requests": false,
         "paid_inference_performed": false,
@@ -366,10 +465,11 @@ pub fn provider_summary() -> Value {
         "base_url": null,
         "key_env": null,
         "key_present": false,
-        "tasks": ["transcription"],
+        "tasks": ["transcription", "face-detection"],
         "models": MODELS.iter().map(reference).collect::<Vec<_>>(),
         "engine": engine_summary(),
-        "note": "Runs in this process; audio never leaves the computer. Models are downloaded only with skywrite models download.",
+        "face_engine": face_engine_summary(),
+        "note": "Runs in this process; media never leaves the computer. Models are downloaded only with explicit consent (skywrite models download or transcribe --download).",
         "warnings": engine_unavailable().into_iter().collect::<Vec<_>>(),
     })
 }
@@ -379,6 +479,14 @@ fn engine_summary() -> Value {
         "name": "transcribe.cpp (ggml)",
         "compiled": cfg!(feature = "ondevice"),
         "acceleration": acceleration(),
+    })
+}
+
+fn face_engine_summary() -> Value {
+    json!({
+        "name": "tract-onnx",
+        "compiled": true,
+        "acceleration": "CPU",
     })
 }
 
@@ -513,6 +621,11 @@ pub fn download(spec: &Spec, cache_dir: Option<&Path>) -> Result<Value> {
     download_from(spec, spec.url, cache_dir)
 }
 
+/// Download a pinned model from an explicit URL (used by tests with a loopback server).
+pub fn download_from_url(spec: &Spec, url: &str, cache_dir: Option<&Path>) -> Result<Value> {
+    download_from(spec, url, cache_dir)
+}
+
 fn download_from(spec: &Spec, url: &str, cache_dir: Option<&Path>) -> Result<Value> {
     let root = Dir::root(cache_dir)?;
     let _lock = ModelLock::acquire(spec, &root)?;
@@ -521,7 +634,11 @@ fn download_from(spec: &Spec, url: &str, cache_dir: Option<&Path>) -> Result<Val
         .context("creating the model directory")?;
     let part_name = format!("{}.part", spec.file);
     let part = dir.path_of(&part_name);
-    let warnings: Vec<String> = engine_unavailable().into_iter().collect();
+    let warnings: Vec<String> = if spec.task == "transcription" {
+        engine_unavailable().into_iter().collect()
+    } else {
+        Vec::new()
+    };
     if let Some(mut file) = dir.open_file(spec.file, false)? {
         if file.metadata()?.len() == spec.bytes && sha256_open(&mut file)? == spec.sha256 {
             return Ok(
@@ -597,10 +714,10 @@ fn fetch(url: &str, file: &mut std::fs::File, part: &Path, offset: u64, total: u
         )
         .await
         .map_err(|_| {
-            anyhow::anyhow!(
+            anyhow::Error::new(NetworkDownloadError(format!(
                 "download exceeded {} hours; run it again to resume",
                 DOWNLOAD_DEADLINE.as_secs() / 3600
-            )
+            )))
         })?
     })
 }
@@ -639,9 +756,9 @@ async fn fetch_async(
         request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
     }
     let mut response = request.send().await.map_err(|error| {
-        anyhow::anyhow!(
+        anyhow::Error::new(NetworkDownloadError(format!(
             "model download request failed: {error}; run the same command again to resume"
-        )
+        )))
     })?;
     let status = response.status();
     let start = match status.as_u16() {
@@ -668,7 +785,11 @@ async fn fetch_async(
             "server rejected resuming at byte {offset}; delete {} and retry",
             part.display()
         ),
-        _ => bail!("model download failed with HTTP {status}"),
+        _ => {
+            return Err(anyhow::Error::new(NetworkDownloadError(format!(
+                "model download failed with HTTP {status}"
+            ))));
+        }
     };
     if let Some(length) = response.content_length()
         && length != total - start
@@ -683,17 +804,19 @@ async fn fetch_async(
     let mut written = start;
     let mut reported = written * 20 / total;
     eprintln!(
-        "Downloading {} MB to {}{}",
-        total / 1_000_000,
+        "Downloading {} to {}{}",
+        format_size(total),
         part.display(),
         if start > 0 {
-            format!(" (resuming at {} MB)", start / 1_000_000)
+            format!(" (resuming at {})", format_size(start))
         } else {
             String::new()
         }
     );
     while let Some(chunk) = response.chunk().await.map_err(|error| {
-        anyhow::anyhow!("model download interrupted: {error}; run the same command again to resume")
+        anyhow::Error::new(NetworkDownloadError(format!(
+            "model download interrupted: {error}; run the same command again to resume"
+        )))
     })? {
         if chunk.len() as u64 > total - written {
             bail!("server sent more than the pinned {total} bytes");
@@ -707,7 +830,9 @@ async fn fetch_async(
     }
     file.sync_all()?;
     if written != total {
-        bail!("download ended at {written} of {total} bytes; run the same command again to resume");
+        return Err(anyhow::Error::new(NetworkDownloadError(format!(
+            "download ended at {written} of {total} bytes; run the same command again to resume"
+        ))));
     }
     Ok(written - start)
 }
@@ -752,6 +877,61 @@ pub fn remove(spec: &Spec, cache_dir: Option<&Path>) -> Result<Value> {
     Ok(
         json!({"removed": reference(spec), "path": path, "freed_bytes": freed, "was_present": freed > 0}),
     )
+}
+
+/// Outcome of reading a small verified on-device model directly into memory.
+pub enum VerifiedBytes {
+    Missing,
+    Ready { path: PathBuf, bytes: Vec<u8> },
+}
+
+/// Reads a pinned model file directly from one verified descriptor and checks
+/// its exact size and SHA-256 on the in-memory bytes, so there is no TOCTOU
+/// between hashing and parsing. Returns `Ok(Missing)` when not downloaded yet,
+/// and `Err` on symlinks, non-regular files, size/checksum mismatches or I/O errors.
+pub fn try_read_verified_bytes(spec: &Spec, cache_dir: Option<&Path>) -> Result<VerifiedBytes> {
+    let path = model_path(spec, cache_dir)?;
+    let Some(dir) = Dir::existing_root(cache_dir)?
+        .map(|root| root.child(spec.id, false))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(VerifiedBytes::Missing);
+    };
+    let Some(file) = dir.open_file(spec.file, false)? else {
+        return Ok(VerifiedBytes::Missing);
+    };
+    let len = file.metadata()?.len();
+    if len != spec.bytes {
+        bail!(
+            "{} does not have the pinned size ({len} bytes, expected {}); remove it with `skywrite models remove {}` and download it again",
+            path.display(),
+            spec.bytes,
+            reference(spec)
+        );
+    }
+    let mut bytes = Vec::with_capacity(spec.bytes as usize);
+    file.take(spec.bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != spec.bytes {
+        bail!(
+            "{} changed size while reading; remove it with `skywrite models remove {}` and download it again",
+            path.display(),
+            reference(spec)
+        );
+    }
+    let actual: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual != spec.sha256 {
+        bail!(
+            "{} has SHA-256 {actual}, not the pinned {}; remove it with `skywrite models remove {}` and download it again",
+            path.display(),
+            spec.sha256,
+            reference(spec)
+        );
+    }
+    Ok(VerifiedBytes::Ready { path, bytes })
 }
 
 /// The model file, open, at its exact pinned size and SHA-256. Loading goes
@@ -991,6 +1171,9 @@ mod tests {
         Spec {
             id: "fixture",
             name: "fixture",
+            task: "transcription",
+            input_modality: "audio",
+            output_modality: "text",
             file: "fixture.gguf",
             url: "unused",
             bytes: bytes.len() as u64,
@@ -1365,7 +1548,13 @@ mod tests {
         for spec in MODELS {
             assert!(spec.url.starts_with("https://"));
             assert_eq!(spec.sha256.len(), 64);
-            assert!(spec.attribution.contains("CC BY 4.0"));
+            assert!(!spec.attribution.is_empty());
+            assert!(
+                spec.attribution.contains("CC BY 4.0") || spec.attribution.contains("MIT"),
+                "{}: {}",
+                spec.id,
+                spec.attribution
+            );
         }
     }
 }

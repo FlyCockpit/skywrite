@@ -529,7 +529,7 @@ pub fn set_default_model(task: &str, model: &str) -> Result<Value> {
 /// A saved reference must name an existing provider that serves the task.
 fn check_reference(task: &str, model: &str, config: &Value) -> Result<String> {
     let resolved = crate::providers::resolve(model, &providers_from(config)?)?;
-    crate::providers::check_task(task, &resolved.provider)?;
+    crate::providers::check_target_task(task, &resolved)?;
     Ok(resolved.reference())
 }
 pub fn unset_default_model(task: &str) -> Result<Value> {

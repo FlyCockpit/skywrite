@@ -54,6 +54,14 @@ fn doctor_reports_libass_and_rubberband_when_present() {
     );
     assert_eq!(report["audio_stretcher"]["rubberband_available"], true);
     assert_eq!(report["audio_stretcher"]["auto_uses"], "rubberband");
+    assert_eq!(report["face_detector"]["model"], "ondevice:yunet-2023mar");
+    assert_eq!(report["face_detector"]["engine"], "tract-onnx");
+    assert_eq!(report["face_detector"]["available"], true);
+    assert_eq!(report["face_detector"]["downloaded"], false);
+    assert_eq!(
+        report["face_detector"]["prefetch"],
+        "skywrite models download ondevice:yunet-2023mar"
+    );
 }
 
 #[test]

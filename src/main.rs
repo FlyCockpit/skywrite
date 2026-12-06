@@ -413,7 +413,7 @@ enum ImageCommand {
 enum ModelCommand {
     /// List capabilities and prices from free cached OpenRouter catalogs, or a provider's /models.
     List {
-        #[arg(long,value_parser=skywrite::models::task_parser())]
+        #[arg(long,value_parser=skywrite::models::list_task_parser())]
         task: Option<String>,
         #[arg(long)]
         input: Option<String>,
@@ -433,7 +433,7 @@ enum ModelCommand {
         provider: Option<String>,
     },
     /// Download an on-device model's pinned files into the shared cache
-    /// (resumable; size and SHA-256 checked). Example: ondevice:parakeet-tdt-0.6b-v3
+    /// (resumable; size and SHA-256 checked). Examples: ondevice:parakeet-tdt-0.6b-v3, ondevice:yunet-2023mar
     Download {
         reference: String,
         #[arg(long)]
@@ -631,8 +631,9 @@ fn execute(command: Command) -> Result<Value> {
                     json!({"subtitles_filter_available":null,"reason":error.to_string()}),
                 ),
             };
+            let face_detector = skywrite::face_detect::doctor_report(None);
             Ok(
-                json!({"version":env!("CARGO_PKG_VERSION"),"tools":tools,"openrouter_key_present":std::env::var_os("OPENROUTER_API_KEY").is_some(),"providers":providers,"network_checked":network_checked,"required_tools":["ffmpeg","ffprobe"],"optional_tools":["hyperframes","node (Remotion)"],"native_image_renderer":{"name":"takumi","version":skywrite::image::TAKUMI_VERSION,"available":true},"audio_stretcher":audio_stretcher,"burned_captions":burned_captions}),
+                json!({"version":env!("CARGO_PKG_VERSION"),"tools":tools,"openrouter_key_present":std::env::var_os("OPENROUTER_API_KEY").is_some(),"providers":providers,"network_checked":network_checked,"required_tools":["ffmpeg","ffprobe"],"optional_tools":["hyperframes","node (Remotion)"],"native_image_renderer":{"name":"takumi","version":skywrite::image::TAKUMI_VERSION,"available":true},"face_detector":face_detector,"audio_stretcher":audio_stretcher,"burned_captions":burned_captions}),
             )
         }
         Command::Verify(args) => skywrite::verify::execute(args),
