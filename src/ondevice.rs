@@ -364,7 +364,7 @@ impl std::error::Error for NetworkDownloadError {}
 fn not_downloaded(spec: &Spec) -> String {
     if spec.task == "face-detection" {
         format!(
-            "on-device face detector {} is not downloaded ({}, {} licence). Pre-fetch it once with `skywrite models download {}`; after that face detection works offline",
+            "on-device face detector {} is not downloaded ({}, {} licence). Pre-fetch it once with `skywrite models download {}`, or pass --yes on `describe frames --focus faces` when online; after that face detection works offline",
             reference(spec),
             format_size(spec.bytes),
             spec.license,
@@ -469,7 +469,7 @@ pub fn provider_summary() -> Value {
         "models": MODELS.iter().map(reference).collect::<Vec<_>>(),
         "engine": engine_summary(),
         "face_engine": face_engine_summary(),
-        "note": "Runs in this process; media never leaves the computer. Models are downloaded only with explicit consent (skywrite models download or transcribe --download).",
+        "note": "Runs in this process; media never leaves the computer. Models are downloaded only with explicit consent (skywrite models download, transcribe --download, or describe frames --yes).",
         "warnings": engine_unavailable().into_iter().collect::<Vec<_>>(),
     })
 }

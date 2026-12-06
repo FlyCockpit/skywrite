@@ -172,8 +172,17 @@ pub fn list(args: &CacheArgs) -> Result<Value> {
             }
             if kind == Kind::Focus {
                 key["of"] = meta["of"].clone();
-                key["focus"] = json!({"sha256":meta["focus_sha256"],"instructions_sha256":meta["instructions_sha256"],
+                let mut focus_key = json!({"sha256":meta["focus_sha256"],"instructions_sha256":meta["instructions_sha256"],
                     "schema_sha256":meta["schema_sha256"],"preview":meta["focus_preview"],"prompt_version":meta["focus_prompt_version"]});
+                if let Some(source) = meta.get("focus_source").filter(|v| !v.is_null()) {
+                    focus_key["source"] = source.clone();
+                }
+                if let Some(version) = meta.get("detector_version").filter(|v| !v.is_null()) {
+                    focus_key["detector"] = meta["detector"].clone();
+                    focus_key["detector_version"] = version.clone();
+                    focus_key["score_threshold"] = meta["score_threshold"].clone();
+                }
+                key["focus"] = focus_key;
             }
             let group = groups.entry(key.to_string()).or_insert_with(|| Group {
                 key,

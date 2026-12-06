@@ -303,7 +303,7 @@ pub fn resolve(reference: &str, configured: &BTreeMap<String, ProviderConfig>) -
 pub fn check_task(task: &str, provider: &Provider) -> Result<()> {
     if provider.is_ondevice() && task != "transcription" {
         bail!(
-            "provider {} runs on-device transcription models only for --model selection, not {task}",
+            "provider {} runs on-device transcription models only for --model selection, not {task} (on-device face detection runs via `describe frames --focus faces`)",
             provider.name
         );
     }

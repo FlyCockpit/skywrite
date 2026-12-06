@@ -566,6 +566,14 @@ fn help_teaches_focus_coordinates_caching_and_the_listing() {
         "--focus <TEXT>",
         "--focus-schema <FILE>",
         "--focus-file <FILE>",
+        "--focus faces",
+        "--face-detector <FACE_DETECTOR>",
+        "--face-threshold <SCORE>",
+        "--yes",
+        "ondevice:yunet-2023mar",
+        "skywrite models download ondevice:yunet-2023mar",
+        "source: \"detected\"",
+        "source: \"estimated\"",
         "normalized numbers 0..1",
         "origin top-left",
         "[x1, y1, x2, y2] = [left, top, right, bottom]",
@@ -1151,5 +1159,321 @@ fn exhausted_focus_retries_after_a_failed_description_write_say_so() {
     assert!(
         error.contains("the description could not be cached"),
         "{error}"
+    );
+}
+
+#[test]
+fn builtin_focus_faces_falls_back_to_estimated_and_honors_off_and_on_modes() {
+    let env = Env::new();
+
+    // Dry run without cached detector weights never downloads or requests.
+    let dry = env.ok(&refs(
+        &env.frames("local:vision-small", &["--focus", "faces", "--dry-run"]),
+    ));
+    assert_eq!(dry["would_request"], 1);
+    assert_eq!(dry["face_detector"]["downloaded"], false);
+    assert_eq!(
+        dry["face_detector"]["prefetch"],
+        "skywrite models download ondevice:yunet-2023mar"
+    );
+
+    // Non-interactive Auto mode without downloaded weights falls back cleanly to VLM estimates.
+    let est = env.ok(&refs(
+        &env.frames("local:vision-small", &["--focus", "faces"]),
+    ));
+    assert_eq!(est["face_detector"]["used"], false);
+    assert_eq!(est["face_detector"]["source"], "estimated");
+    assert_eq!(est["face_detector"]["reason"], "not_downloaded");
+    assert_eq!(est["focus"]["source"], "estimated");
+    let frame = &est["frames"][0];
+    assert_eq!(frame["focus"]["source"], "estimated");
+    assert_eq!(
+        frame["focus"]["answer"],
+        json!({"faces":[{"box":[0.1,0.2,0.4,0.8],"confidence":null,"source":"estimated"}]})
+    );
+    assert_eq!(env.server.chats().len(), 1);
+
+    // Rerunning reuses the cached estimated focus answer without calling the VLM.
+    let cached = env.ok(&refs(
+        &env.frames("local:vision-small", &["--focus", "faces"]),
+    ));
+    assert_eq!(cached["requests"], 0);
+    assert_eq!(cached["frames"][0]["focus"]["cached"], true);
+    assert_eq!(cached["frames"][0]["focus"]["source"], "estimated");
+    assert_eq!(env.server.chats().len(), 1);
+
+    // Explicit --face-detector off disables detector and reports reason "disabled".
+    let off = env.ok(&refs(&env.frames(
+        "local:vision-small",
+        &["--focus", "faces", "--face-detector", "off"],
+    )));
+    assert_eq!(off["face_detector"]["used"], false);
+    assert_eq!(off["face_detector"]["reason"], "disabled");
+    assert_eq!(off["frames"][0]["focus"]["source"], "estimated");
+
+    // Strict --face-detector on without weights fails offline with prefetch guidance.
+    let err = env.fails(&refs(&env.frames(
+        "local:vision-small",
+        &["--focus", "faces", "--face-detector", "on"],
+    )));
+    assert!(
+        err.contains("skywrite models download ondevice:yunet-2023mar"),
+        "{err}"
+    );
+    assert!(err.contains("--yes"), "{err}");
+    assert!(err.contains("offline"), "{err}");
+
+    // Incompatible flag combinations fail before any work.
+    assert!(
+        env.fails(&refs(
+            &env.frames("local:vision-small", &["--face-detector", "on"])
+        ))
+        .contains("requires --focus")
+    );
+    assert!(
+        env.fails(&refs(&env.frames("local:vision-small", &["--yes"])))
+            .contains("--focus")
+    );
+    assert!(
+        env.fails(&refs(&env.frames(
+            "local:vision-small",
+            &["--focus", "faces", "--face-detector", "off", "--yes"]
+        )))
+        .contains("cannot be combined")
+    );
+    assert!(
+        env.fails(&refs(&env.frames(
+            "local:vision-small",
+            &["--focus", "faces", "--face-threshold", "0.01"]
+        )))
+        .contains("--face-threshold")
+    );
+}
+
+#[test]
+fn builtin_focus_faces_refuses_tampered_cached_weights_even_in_auto_mode() {
+    let env = Env::new();
+    let spec = skywrite::ondevice::face_detector_spec();
+    let model_path = env
+        .path()
+        .join("cache/ondevice")
+        .join(spec.id)
+        .join(spec.file);
+    std::fs::create_dir_all(model_path.parent().unwrap()).unwrap();
+    std::fs::write(&model_path, vec![0x5Au8; spec.bytes as usize]).unwrap();
+
+    // Auto mode MUST refuse tampered weights rather than silently falling back.
+    let err = env.fails(&refs(
+        &env.frames("local:vision-small", &["--focus", "faces"]),
+    ));
+    assert!(err.contains("SHA-256"), "{err}");
+    assert_eq!(env.server.chats().len(), 0);
+}
+
+/// Real on-device YuNet detection inside `describe frames --focus faces`,
+/// cache hit reuse, threshold cache-key isolation, `describe cache` listing,
+/// and custom `--focus --face-detector on` grounding. Runs whenever
+/// SKYWRITE_TEST_FACE_DETECTOR_CACHE points to a cache with the downloaded weights.
+#[test]
+fn builtin_focus_faces_uses_real_yunet_detector_caches_and_grounds_custom_focus() {
+    let Some(weights_cache) = std::env::var_os("SKYWRITE_TEST_FACE_DETECTOR_CACHE") else {
+        eprintln!(
+            "skipping live YuNet describe_focus test: SKYWRITE_TEST_FACE_DETECTOR_CACHE is not set"
+        );
+        return;
+    };
+    let env = Env::new();
+    // Copy the verified YuNet weights into this test's isolated cache dir.
+    let spec = skywrite::ondevice::face_detector_spec();
+    let src_weights = PathBuf::from(&weights_cache)
+        .join("ondevice")
+        .join(spec.id)
+        .join(spec.file);
+    let dst_weights = env
+        .path()
+        .join("cache/ondevice")
+        .join(spec.id)
+        .join(spec.file);
+    std::fs::create_dir_all(dst_weights.parent().unwrap()).unwrap();
+    std::fs::copy(&src_weights, &dst_weights).unwrap();
+
+    // Build a 1-second video from the CC BY 4.0 AMI closeup face fixture.
+    let fixture_img =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/faces/ami_closeup_face.jpg");
+    let face_video = env.path().join("face.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-loop", "1", "-i"])
+        .arg(&fixture_img)
+        .args(["-t", "1", "-r", "30", "-pix_fmt", "yuv420p"])
+        .arg(&face_video)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let face_video_str = face_video.to_str().unwrap();
+
+    // Dry run sees downloaded weights, local detection, and 1 plain description request.
+    let dry = env.ok(&[
+        "describe",
+        "frames",
+        face_video_str,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["face_detector"]["downloaded"], true);
+    assert_eq!(dry["face_detector"]["would_detect_locally"], true);
+    assert_eq!(dry["focus"]["source"], "detected");
+    assert_eq!(dry["focus"]["to_detect"], 1);
+    assert_eq!(dry["focus"]["to_answer"], 0);
+    assert_eq!(dry["would_request"], 1);
+
+    // Real run: VLM gets ONLY the plain description prompt (no FOCUS TASK); YuNet detects the face!
+    let first = env.ok(&[
+        "describe",
+        "frames",
+        face_video_str,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+    ]);
+    assert_eq!(first["requests"], 1);
+    assert_eq!(first["face_detector"]["used"], true);
+    assert_eq!(first["face_detector"]["source"], "detected");
+    assert_eq!(
+        first["face_detector"]["detector_version"],
+        skywrite::face_detect::DETECTOR_VERSION
+    );
+    assert_eq!(first["focus"]["source"], "detected");
+    assert_eq!(
+        first["focus"]["detector_version"],
+        skywrite::face_detect::DETECTOR_VERSION
+    );
+    let chats = env.server.chats();
+    assert_eq!(chats.len(), 1);
+    assert!(!prompt(&chats[0]).contains("FOCUS TASK"));
+    let frame_focus = &first["frames"][0]["focus"];
+    assert_eq!(frame_focus["source"], "detected");
+    assert_eq!(frame_focus["cached"], false);
+    assert_eq!(frame_focus["detector"], "ondevice:yunet-2023mar");
+    let faces = frame_focus["answer"]["faces"].as_array().unwrap();
+    assert_eq!(faces.len(), 1, "{frame_focus}");
+    assert_eq!(faces[0]["source"], "detected");
+    assert!(faces[0]["confidence"].as_f64().unwrap() > 0.85, "{faces:?}");
+    let bbox = faces[0]["box"].as_array().unwrap();
+    assert!(bbox[0].as_f64().unwrap() > 0.50 && bbox[2].as_f64().unwrap() < 0.85);
+
+    // Rerun hits both general and detected focus caches (0 VLM requests).
+    let again = env.ok(&[
+        "describe",
+        "frames",
+        face_video_str,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+    ]);
+    assert_eq!(again["requests"], 0);
+    assert_eq!(again["frames"][0]["focus"]["cached"], true);
+    assert_eq!(again["frames"][0]["focus"]["source"], "detected");
+
+    // Different --face-threshold misses focus cache, runs YuNet locally (0 VLM requests).
+    let high = env.ok(&[
+        "describe",
+        "frames",
+        face_video_str,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "faces",
+        "--face-threshold",
+        "0.99",
+    ]);
+    assert_eq!(high["requests"], 0);
+    assert_eq!(high["frames"][0]["focus"]["cached"], false);
+    assert_eq!(high["frames"][0]["focus"]["answer"]["faces"], json!([]));
+
+    // `describe cache` lists the detected focus groups with detector_version.
+    let listed = env.ok(&["describe", "cache", face_video_str, "--kind", "focus"]);
+    let groups = listed["groups"].as_array().unwrap();
+    assert!(
+        groups.iter().any(|g| {
+            g["focus"]["detector_version"] == skywrite::face_detect::DETECTOR_VERSION
+                && g["focus"]["source"] == "detected"
+        }),
+        "{listed}"
+    );
+
+    // Custom --focus with --face-detector on runs YuNet, grounds the VLM prompt, and attaches detected_faces.
+    let grounded = env.ok(&[
+        "describe",
+        "frames",
+        face_video_str,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "describe the glasses on each face",
+        "--face-detector",
+        "on",
+    ]);
+    let chats = env.server.chats();
+    assert_eq!(chats.len(), 2);
+    assert!(prompt(&chats[1]).contains("ondevice:yunet-2023mar"));
+    assert_eq!(grounded["frames"][0]["focus"]["source"], "estimated");
+    assert_eq!(
+        grounded["frames"][0]["focus"]["detected_faces"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        grounded["frames"][0]["focus"]["detected_faces"][0]["source"],
+        "detected"
+    );
+
+    // Rerun of custom grounded focus hits cache and preserves detected_faces.
+    let grounded_cached = env.ok(&[
+        "describe",
+        "frames",
+        face_video_str,
+        "--every",
+        "30",
+        "--concurrency",
+        "1",
+        "--model",
+        "local:vision-small",
+        "--focus",
+        "describe the glasses on each face",
+        "--face-detector",
+        "on",
+    ]);
+    assert_eq!(grounded_cached["requests"], 0);
+    assert_eq!(grounded_cached["frames"][0]["focus"]["cached"], true);
+    assert_eq!(
+        grounded_cached["frames"][0]["focus"]["detected_faces"],
+        grounded["frames"][0]["focus"]["detected_faces"]
     );
 }

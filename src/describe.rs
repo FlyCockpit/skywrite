@@ -14,6 +14,7 @@
 //! a focus-only request runs when the description is cached, and nothing is
 //! requested when both are.
 pub mod cache_list;
+pub mod faces;
 pub mod focus;
 
 use crate::{
@@ -50,30 +51,31 @@ pub const FRAME_DIR: &str = "frame-descriptions";
 pub const VIDEO_DIR: &str = "video-descriptions";
 pub const FOCUS_DIR: &str = "focus-answers";
 
-const FRAMES_ABOUT: &str = "Ask a vision model about exact frames (cached per frame): what is visible, and with --focus exactly what you need (e.g. a bounding box for every face, 0..1 coordinates).";
+const FRAMES_ABOUT: &str = "Ask a vision model about exact frames (cached per frame): general descriptions, plus --focus faces (on-device YuNet bounding box for every face, source: \"detected\", model fallback) or custom --focus questions.";
 const FRAMES_LONG_ABOUT: &str = "Describe exact frames independently, one vision-model request per frame, cached per frame.
 
 Every frame gets the same general description (JSON: shot_size, camera_angle, people_count, people[] with position, appearance, gaze, expression, mouth, gesture; setting, notable_objects, visible_text, image_issues, summary). Choose frames with --every N (every Nth decoded frame), --interval SECONDS (one frame per interval, e.g. --interval 1 for one per second) or --around TIME --window SECONDS (dense, every 2nd frame).
 
-Use --focus when you need something specific from each frame that the general description does not give, such as positions or bounding boxes of faces, whether a logo is visible, or the text on a sign. The answer arrives in each frame's \"focus\" key: {instructions_sha256, schema_sha256, answer, cached, response_format, attempts, clamped; first_attempt_errors when a corrective retry fixed it; cache_error when a valid answer could not be cached}. Add --focus-schema FILE to fix its exact JSON shape; the answer is validated against it. For coordinates, counts or any answer you will process, ALWAYS pass a schema (example below; mark boxes with \"x-skywrite\": \"box\"): without one the answer is free-form and unchecked, and models may answer in pixels, on a 0-1000 scale or in prose. A face-box schema to copy into faces.json:
-  {\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"faces\"],\"properties\":{\"faces\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"box\",\"position\"],\"properties\":{\"box\":{\"x-skywrite\":\"box\"},\"position\":{\"type\":\"string\"}}}}}}
-then: skywrite describe frames clip.mp4 --interval 1 --focus \"bounding box of every visible human face\" --focus-schema faces.json
+Face bounding boxes (on-device detector): pass `--focus faces` (no schema file needed). When the pinned pure-Rust YuNet face detector (`ondevice:yunet-2023mar`, 233 KB, MIT license, SHA-256 verified) is available, Skywrite detects every face locally (fast, free, offline once cached, no extra vision-model focus request) and returns normalized 0..1 `[x1, y1, x2, y2]` boxes with `confidence` and `source: \"detected\"` in `frames[].focus.answer.faces[]` (`frames[].focus.source: \"detected\"`). Pre-fetch weights once with `skywrite models download ondevice:yunet-2023mar`, pass `--yes` on first use when online, or answer the interactive prompt (`skywrite doctor` reports status under `face_detector`). If the detector is unavailable or declined (non-interactive without `--yes`, or `--face-detector off`), `--face-detector auto` (default) falls back to the vision model with `source: \"estimated\"` and `confidence: null`; `--face-detector on` requires the detector and fails with pre-fetch instructions instead of falling back. Tune confidence with `--face-threshold` (0.05..0.99, default 0.6).
 
-Coordinates (stated to the model and checked): normalized numbers 0..1 relative to the full frame as decoded and shown (upright, after display rotation), origin top-left, x right, y down. Boxes are [x1, y1, x2, y2] = [left, top, right, bottom] with x1 < x2 and y1 < y2; points are [x, y]. Multiply by the frame's pixel width/height for pixels. They are model ESTIMATES, not detector output: view the frame (\"image\" path) before relying on one.
+Custom --focus questions: use `--focus TEXT` (and `--focus-schema FILE` for a fixed JSON shape) when you need something else from each frame (whether a logo is visible, sign text, hand positions, or face attributes). Pass `--face-detector on` alongside a custom `--focus` to also run YuNet, attach `frames[].focus.detected_faces` (`source: \"detected\"`), and supply those measured boxes to the vision model. For non-face coordinates, counts or any answer you will process, ALWAYS pass a schema (mark boxes with `\"x-skywrite\": \"box\"`); without one, model answers are unchecked and may use pixels or 0-1000. Custom vision-model answers carry `source: \"estimated\"`.
 
-Cost and caching: each uncached frame costs one request. The general description and the focus answer are cached separately: with nothing cached, one request returns both; with the description cached (an earlier run with or without --focus), only a focus request is sent; with both cached, nothing is sent and no key is needed. A different --focus text or schema re-asks only the focus. So never drop --focus to save money. Time: a hosted model answers in seconds; a small local model on a CPU can take 20-60 s per frame, so 10 frames may take several minutes: run the command in the foreground with a long timeout (or wait for it) rather than abandoning it. Rerunning after an interruption reuses every answer already cached. Check first with --dry-run (would_request = initial requests this exact command would make; a corrective focus retry can add one per frame) and list what is stored with `skywrite describe cache SOURCE`.";
-const FRAMES_AFTER_HELP: &str = "Focus schema subset (--focus-schema, JSON, at most 16 KiB, depth 8, 256 nodes): type (object, array, string, number, integer, boolean, null, or a list of them), properties, required, additionalProperties (true/false), items, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minItems, maxItems, minLength, maxLength, description, title, $schema (top level), and \"x-skywrite\": \"box\" or \"point\" to mark a normalized coordinate array (validated: 4 or 2 numbers in 0..1, x1<x2, y1<y2; values within 0.02 outside 0..1 are clamped and counted in \"clamped\"). Beside \"x-skywrite\" only type, description and title are allowed (it defines its own length and range). enum values are scalars (strings, numbers, booleans, null). Numbers compare as IEEE-754 doubles (RFC 8259's interoperable precision; whole numbers exactly). Schema numbers must be integers within 64 bits or floats that are 0 or between 2^-1022 and 2^53 in magnitude. Anything else (oneOf, $ref, pattern, ...) is refused with the keyword named. Focus text: up to 16 --focus items plus --focus-file, 4000 bytes together.
+Coordinates: normalized numbers 0..1 relative to the full frame as decoded and shown (upright, after display rotation), origin top-left, x right, y down. Boxes are [x1, y1, x2, y2] = [left, top, right, bottom] with x1 < x2 and y1 < y2; points are [x, y]. Multiply by the frame's pixel width/height for pixels. Boxes with `source: \"detected\"` come from YuNet; boxes with `source: \"estimated\"` are vision-model ESTIMATES (view the frame `image` before relying on estimates).
 
-Failures: an answer that does not match the schema gets one corrective retry; if it still fails, that frame's focus is {\"error\": {\"code\": \"focus_schema_mismatch\" or \"focus_invalid_json\", \"errors\": [...], \"attempts\": 2}} (not cached; rerun the same command to retry only those). The general description is kept either way. A valid description or focus answer that could not be written to the cache is still returned, with \"cache_error\". If every focus answer fails, the command fails. When the provider's model catalog lists structured_outputs for the model, focus requests use response_format json_schema: strict for focus-only requests when every object in the schema is closed (additionalProperties false) and fully required, non-strict when the same request also returns the general description (which has no strict schema). Otherwise json_object. The same local validation applies either way (report: focus.structured_outputs true, false, or null = unknown/not looked up).
+Cost and caching: each uncached frame needing a vision-model call costs one request. The general description and the focus answer are cached separately: with `--focus faces` and the detector available, face detection runs locally and is cached by source hash, time, frame size, detector version, weights SHA-256 and thresholds (no vision-model focus request; if descriptions are already cached, `requests` is 0 and no API key is needed). For vision-model focus (fallback or custom), with nothing cached one request returns both; with the description cached, only a focus request is sent; with both cached, nothing is sent and no key is needed. So never drop --focus to save money. Time: a hosted model answers in seconds; a small local model on a CPU can take 20-60 s per frame, so 10 frames may take several minutes. Check first with `--dry-run` (`would_request` = initial vision-model requests; never prompts or downloads) and list stored entries with `skywrite describe cache SOURCE`.";
+const FRAMES_AFTER_HELP: &str = "Focus schema subset (--focus-schema, JSON, at most 16 KiB, depth 8, 256 nodes): type (object, array, string, number, integer, boolean, null, or a list of them), properties, required, additionalProperties (true/false), items, enum, const, minimum, maximum, exclusiveMinimum, exclusiveMaximum, minItems, maxItems, minLength, maxLength, description, title, $schema (top level), and \"x-skywrite\": \"box\" or \"point\" to mark a normalized coordinate array (validated: 4 or 2 numbers in 0..1, x1<x2, y1<y2; values within 0.02 outside 0..1 are clamped and counted in \"clamped\"). Beside \"x-skywrite\" only type, description and title are allowed. enum values are scalars. Numbers compare as IEEE-754 doubles (whole numbers exactly). Schema numbers must be 64-bit integers or floats that are 0 or between 2^-1022 and 2^53. Anything else (oneOf, $ref, pattern, ...) is refused by name. Focus text: up to 16 --focus items plus --focus-file, 4000 bytes together.
+
+Failures: a corrupt/tampered cached detector file or SHA-256 mismatch is always refused (never silently falls back); remove and re-download with `skywrite models remove ondevice:yunet-2023mar` and `skywrite models download ondevice:yunet-2023mar`. A vision-model focus answer that misses the schema gets one corrective retry; if it still fails, that frame's focus is {\"error\": {\"code\": \"focus_schema_mismatch\" or \"focus_invalid_json\", \"errors\": [...], \"attempts\": 2}} (not cached). If every focus answer fails, the command fails. Where the catalog lists structured_outputs, focus requests use response_format json_schema (strict for closed focus-only schemas, non-strict when combined).
 
 Examples:
-  # Face boxes once per second
-  cat > faces.json <<'EOF'
-  {\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"faces\"],\"properties\":{\"faces\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"box\",\"position\"],\"properties\":{\"box\":{\"x-skywrite\":\"box\"},\"position\":{\"type\":\"string\"}}}}}}
-  EOF
-  skywrite describe frames clip.mp4 --interval 1 --focus \"bounding box of every visible human face\" --focus-schema faces.json -o faces-out.json
-  # The same command again with --dry-run: would_request 0 when everything is cached
-  skywrite describe frames clip.mp4 --interval 1 --focus \"bounding box of every visible human face\" --focus-schema faces.json --dry-run
+  # Face boxes once per second using the on-device YuNet detector (downloads 233 KB model on first use with --yes)
+  skywrite describe frames clip.mp4 --interval 1 --focus faces --yes -o faces-out.json
+  # Offline / strict detector mode after pre-fetching (`skywrite models download ondevice:yunet-2023mar`)
+  skywrite describe frames clip.mp4 --interval 1 --focus faces --face-detector on --face-threshold 0.5
+  # Custom focus with measured face boxes attached and passed to the vision model
+  skywrite describe frames clip.mp4 --interval 1 --focus \"which face is speaking\" --face-detector on
+  # Check cache hits and vision-model requests without downloading or requesting
+  skywrite describe frames clip.mp4 --interval 1 --focus faces --dry-run
   skywrite describe cache clip.mp4";
 
 const VIDEO_LONG_ABOUT: &str = "Describe motion, expressions, gestures and shot changes in a short source range (up to 600 s) with a video-input model: the range is re-encoded to H.264 (--height, default 480) without audio and sent inline in one request, cached by source content, range, encoding, model, prompt and cast.
@@ -159,6 +161,15 @@ pub struct FrameArgs {
     pub transcript: Option<PathBuf>,
     #[command(flatten)]
     pub focus: FocusArgs,
+    /// On-device YuNet face detector mode for --focus: auto (use for `--focus faces` when available, fall back to model estimates otherwise), on (require detector; with custom --focus attaches detected_faces), or off (always use vision-model estimates).
+    #[arg(long, value_enum, default_value_t = crate::face_detect::DetectorMode::Auto)]
+    pub face_detector: crate::face_detect::DetectorMode,
+    /// Minimum YuNet confidence score (0.05..0.99, default 0.6) when on-device face detection runs.
+    #[arg(long, value_name = "SCORE")]
+    pub face_threshold: Option<f32>,
+    /// Auto-approve downloading the pinned on-device face detector (ondevice:yunet-2023mar, 233 KB, MIT, SHA-256 verified) on first use without prompting.
+    #[arg(long)]
+    pub yes: bool,
     #[arg(long)]
     pub model: Option<String>,
     /// Refuse runs where more frames than this need a request (a description and/or a focus answer; default 600). A corrective focus retry can add one more request per frame.
@@ -417,6 +428,9 @@ pub(crate) struct CachedDescription {
     /// before it existed get it the next time a run reads them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Value>,
+    /// Detected faces saved alongside custom `--focus --face-detector on` entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_faces: Option<Value>,
 }
 
 pub(crate) const MAX_CACHE_ENTRY_BYTES: u64 = 1024 * 1024;
@@ -445,6 +459,20 @@ fn with_created(meta: &Value) -> Value {
 /// make every rerun pay again. The directory is checked first (private, not a
 /// symlink).
 fn write_cached(path: &Path, entry: &CachedDescription, focus: Option<&Focus>) -> Result<()> {
+    write_cached_checked(path, entry, |existing| match focus {
+        None => true,
+        Some(focus) => {
+            let checked = focus::validate(focus.schema.as_ref(), &existing.description);
+            checked.errors.is_empty() && checked.clamped == 0
+        }
+    })
+}
+
+fn write_cached_checked(
+    path: &Path,
+    entry: &CachedDescription,
+    is_valid: impl FnOnce(&CachedDescription) -> bool,
+) -> Result<()> {
     if let Some(parent) = path.parent() {
         crate::cache::private_dir(parent)?;
     }
@@ -452,14 +480,7 @@ fn write_cached(path: &Path, entry: &CachedDescription, focus: Option<&Focus>) -
     if crate::io::atomic_write(path, &bytes, false).is_ok() {
         return Ok(());
     }
-    let existing_valid = read_cached(path).is_some_and(|existing| match focus {
-        None => true,
-        Some(focus) => {
-            let checked = focus::validate(focus.schema.as_ref(), &existing.description);
-            checked.errors.is_empty() && checked.clamped == 0
-        }
-    });
-    if existing_valid {
+    if read_cached(path).as_ref().is_some_and(is_valid) {
         return Ok(());
     }
     crate::io::atomic_write(path, &bytes, true)
@@ -636,6 +657,9 @@ struct Subject<'a> {
     general_prompt: &'a str,
     /// Context a focus-only request still needs (the cast), without the general task.
     context: &'a str,
+    /// Extra focus-specific context (e.g. detected face boxes) included in both
+    /// combined and focus-only requests.
+    focus_context: &'a str,
     media: Value,
     max_tokens: u32,
 }
@@ -803,9 +827,15 @@ fn serve(
             })
         }
         (Need::Combined, Some(run)) => {
+            let extra = if subject.focus_context.is_empty() {
+                String::new()
+            } else {
+                format!("\n\n{}", subject.focus_context)
+            };
             let first = message(format!(
-                "{}{}",
+                "{}{}{}",
                 subject.general_prompt,
+                extra,
                 focus::combined_suffix(run.focus, subject.kind)
             ));
             let (format, label) = focus::response_format(run.focus, true, run.structured);
@@ -844,7 +874,8 @@ fn serve(
             })
         }
         (Need::FocusOnly, Some(run)) => {
-            let first = message(focus::only_prompt(run.focus, subject.kind, subject.context));
+            let combined_ctx = format!("{}{}", subject.context, subject.focus_context);
+            let first = message(focus::only_prompt(run.focus, subject.kind, &combined_ctx));
             let (format, label) = focus::response_format(run.focus, false, run.structured);
             let answer = match asker.ask(json!([first.clone()]), format, subject.max_tokens, spend)
             {
@@ -964,18 +995,34 @@ fn structured_outputs(
     crate::models::supports_structured_outputs(&target.provider, &target.model, cache_dir)
 }
 
-fn focus_report(focus: Option<&Focus>, structured: Option<bool>, requested: bool) -> Value {
+fn focus_report(
+    focus: Option<&Focus>,
+    structured: Option<bool>,
+    requested: bool,
+    source: &str,
+    detector_version: Option<&str>,
+) -> Value {
     focus.map_or(Value::Null, |focus| {
-        json!({
+        let coords = if source == "detected" {
+            "normalized 0..1 of the full upright frame, origin top-left; boxes [x1, y1, x2, y2] (left, top, right, bottom); on-device YuNet detector"
+        } else {
+            "normalized 0..1 of the full upright frame, origin top-left; boxes [x1, y1, x2, y2] (left, top, right, bottom); model estimates"
+        };
+        let mut out = json!({
             "instructions_sha256": focus.instructions_sha256,
             "schema_sha256": focus.schema_sha256,
             "sha256": focus.sha256,
             "preview": focus::preview(&focus.text),
             "prompt_version": focus::FOCUS_PROMPT_VERSION,
+            "source": source,
             // null: not looked up (no schema or no request) or the catalog did not say.
             "structured_outputs": if requested { json!(structured) } else { Value::Null },
-            "coordinates": "normalized 0..1 of the full upright frame, origin top-left; boxes [x1, y1, x2, y2] (left, top, right, bottom); model estimates",
-        })
+            "coordinates": coords,
+        });
+        if let Some(version) = detector_version {
+            out["detector_version"] = json!(version);
+        }
+        out
     })
 }
 
@@ -1040,6 +1087,33 @@ fn frames_with_api(
     };
     let cast = args.cast.as_deref().map(load_cast).transpose()?;
     let focus = args.focus.load()?;
+    let score_threshold = faces::validate_args(
+        focus.as_ref(),
+        args.face_detector,
+        args.face_threshold,
+        args.yes,
+    )?;
+    let (face_plan, dry_face_summary) = if args.dry_run {
+        let (plan, summary) = faces::FacePlan::for_dry_run(
+            focus.as_ref(),
+            args.face_detector,
+            score_threshold,
+            args.yes,
+            args.cache_dir.as_deref(),
+        )?;
+        (plan, Some(summary))
+    } else {
+        (
+            faces::FacePlan::prepare(
+                focus.as_ref(),
+                args.face_detector,
+                score_threshold,
+                args.yes,
+                args.cache_dir.as_deref(),
+            )?,
+            None,
+        )
+    };
     let transcript = args
         .transcript
         .as_deref()
@@ -1099,29 +1173,43 @@ fn frames_with_api(
             meta["instructions_sha256"] = json!(focus.instructions_sha256);
             meta["schema_sha256"] = json!(focus.schema_sha256);
             meta["focus_preview"] = json!(focus::preview(&focus.text));
+            face_plan.decorate_meta(&mut meta);
             meta
         });
         work.push(FrameWork {
             time: frame.time,
             image,
-            focus: focus
-                .as_ref()
-                .map(|focus| answers.join(format!("{}.json", focus_cache_key(&key, focus)))),
+            focus: focus.as_ref().map(|focus| {
+                answers.join(format!(
+                    "{}.json",
+                    face_plan.cache_key(&source_sha256, frame.time, width, &key, focus)
+                ))
+            }),
             general: descriptions.join(format!("{key}.json")),
             fresh: frame.path.clone(),
             meta,
             focus_meta,
         });
     }
+    let focus_cached_flags: Vec<bool> = work
+        .iter()
+        .map(|item| match (&item.focus, &focus, &item.focus_meta) {
+            (Some(path), Some(focus), Some(meta)) => {
+                face_plan.read_cached_focus(path, focus, meta).is_some()
+            }
+            _ => false,
+        })
+        .collect();
     let needs: Vec<Need> = work
         .iter()
-        .map(|item| {
+        .zip(&focus_cached_flags)
+        .map(|(item, &cached_focus)| {
             let general = read_cached(&item.general).is_some();
-            let cached_focus = match (&item.focus, &focus, &item.focus_meta) {
-                (Some(path), Some(focus), Some(meta)) => read_focus(path, focus, meta).is_some(),
-                _ => false,
-            };
-            need(general, focus.is_some(), cached_focus)
+            need(
+                general,
+                focus.is_some() && face_plan.uses_vlm_focus(),
+                cached_focus,
+            )
         })
         .collect();
     let uncached = needs
@@ -1143,18 +1231,27 @@ fn frames_with_api(
         .unwrap_or(info.start_time)
         - info.start_time;
     if args.dry_run {
+        let cached_count = focus_cached_flags.iter().filter(|&&c| c).count();
+        let pending_focus = if focus.is_some() {
+            work.len() - cached_count
+        } else {
+            0
+        };
         let focus_counts = focus.as_ref().map(|_| {
-            let missing = needs
-                .iter()
-                .filter(|n| matches!(n, Need::Combined | Need::FocusOnly))
-                .count();
-            json!({"cached": work.len() - missing, "to_answer": missing})
+            if !face_plan.uses_vlm_focus() {
+                json!({"cached": cached_count, "to_detect": pending_focus, "to_answer": 0, "source": "detected"})
+            } else {
+                json!({"cached": cached_count, "to_answer": pending_focus})
+            }
         });
+        let face_detector_summary = dry_face_summary
+            .map(|summary| face_plan.finalize_dry_run_summary(summary, pending_focus))
+            .unwrap_or(Value::Null);
         return finish(
             json!({"source":info.path,"model":model,"provider":target.provider.name,"frames":work.len(),"cached":work.len()-uncached,"to_describe":uncached,
-                "focus":focus_counts,"would_request":would_request,
+                "focus":focus_counts,"face_detector":face_detector_summary,"would_request":would_request,
                 "range":{"start":start,"duration":duration},"requests":0,
-                "note":"Dry run: frames were extracted locally; no model requests were made. would_request counts the requests this exact command would make (one per frame needing a description and/or a focus answer; a corrective focus retry can add one)."}),
+                "note":"Dry run: frames were extracted locally; no model requests or weight downloads were made. would_request counts the vision-model requests this exact command would make (one per frame needing a description and/or a vision-model focus answer; local face detection adds zero requests; a corrective focus retry can add one)."}),
             args.output.as_deref(),
             args.overwrite,
         );
@@ -1164,13 +1261,14 @@ fn frames_with_api(
         "{would_request} frames need a request, above --max-frames {}; narrow the range, sample less often, or raise --max-frames deliberately (see --dry-run)",
         args.max_frames
     );
+    let vlm_focus = face_plan.vlm_focus(focus.as_ref());
     let structured = if would_request > 0 {
-        structured_outputs(focus.as_ref(), &target, args.cache_dir.as_deref())?
+        structured_outputs(vlm_focus, &target, args.cache_dir.as_deref())?
     } else {
         None
     };
     // The client is built only when something must be requested, so a fully
-    // cached run needs no key.
+    // cached (or local-detection-only with cached descriptions) run needs no key.
     let api = if would_request > 0 {
         Some(api(&target.provider)?)
     } else {
@@ -1179,7 +1277,7 @@ fn frames_with_api(
     let asker = Asker::new(api.as_ref(), &target.model);
     let prompt = frame_prompt(cast.as_ref());
     let cast_context = focus_cast_context(cast.as_ref());
-    let run = focus.as_ref().map(|focus| FocusRun { focus, structured });
+    let run = vlm_focus.map(|focus| FocusRun { focus, structured });
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; work.len()]);
     // Finished frames by outcome: (described, cached, failed).
@@ -1200,16 +1298,44 @@ fn frames_with_api(
                     let mut spend = Spend::default();
                     let general = read_cached(&item.general)
                         .map(|entry| annotate(&item.general, entry, &item.meta).description);
-                    let cached_focus = match (&item.focus, &run, &item.focus_meta) {
-                        (Some(path), Some(run), Some(meta)) => read_focus(path, run.focus, meta),
+                    let cached_focus = match (&item.focus, &focus, &item.focus_meta) {
+                        (Some(path), Some(focus), Some(meta)) => {
+                            face_plan.read_cached_focus(path, focus, meta)
+                        }
                         _ => None,
                     };
-                    let cached_focus_value = |run: &FocusRun, answer: Value| {
-                        json!({"instructions_sha256":run.focus.instructions_sha256,
-                            "schema_sha256":run.focus.schema_sha256,"answer":answer,"cached":true})
+                    let local_focus_result = if let Some(orig) = &focus
+                        && !face_plan.uses_vlm_focus()
+                    {
+                        Some(match &cached_focus {
+                            Some((answer, det)) => {
+                                Ok(face_plan.cached_focus_json(orig, answer.clone(), det.clone()))
+                            }
+                            None => face_plan.serve_detected(
+                                orig,
+                                &item.fresh,
+                                item.focus.as_deref(),
+                                item.focus_meta.as_ref(),
+                            ),
+                        })
+                    } else {
+                        None
                     };
                     let need = need(general.is_some(), run.is_some(), cached_focus.is_some());
                     let result = (|| -> Result<Value> {
+                        let custom_detected = if matches!(
+                            face_plan,
+                            faces::FacePlan::CustomWithDetector { .. }
+                        ) && matches!(need, Need::Combined | Need::FocusOnly)
+                        {
+                            face_plan.detect_fresh(&item.fresh)?
+                        } else {
+                            None
+                        };
+                        let focus_context = custom_detected
+                            .as_deref()
+                            .map(faces::format_detected_context)
+                            .unwrap_or_default();
                         let media = if need == Need::Nothing {
                             Value::Null
                         } else {
@@ -1221,6 +1347,7 @@ fn frames_with_api(
                             kind: "frame",
                             general_prompt: &prompt,
                             context: &cast_context,
+                            focus_context: &focus_context,
                             media,
                             max_tokens: 1500,
                         };
@@ -1231,6 +1358,7 @@ fn frames_with_api(
                                 description: description.clone(),
                                 usage: usage.clone(),
                                 meta: Some(with_created(&item.meta)),
+                                detected_faces: None,
                             }, None)
                         };
                         let served = serve(&asker, need, &subject, run.as_ref(), &store, &mut spend)?;
@@ -1250,27 +1378,33 @@ fn frames_with_api(
                         if need != Need::Nothing {
                             value["cost_usd"] = spend.value();
                         }
-                        if let Some(run) = &run {
-                            value["focus"] = match (&cached_focus, served.focus) {
-                                (Some(answer), _) => cached_focus_value(run, answer.clone()),
-                                (None, Some(mut result)) => {
-                                    if result.get("answer").is_some()
-                                        && let (Some(path), Some(meta)) = (&item.focus, &item.focus_meta)
-                                        && let Err(error) = write_cached(path, &CachedDescription {
-                                            version: 1,
-                                            model: model.clone(),
-                                            description: result["answer"].clone(),
-                                            usage: json!({"cost_usd": spend.value()}),
-                                            meta: Some(with_created(meta)),
-                                        }, Some(run.focus))
-                                    {
-                                        // The answer is valid and paid for; say it was not cached.
-                                        result["cache_error"] = json!(format!("{error:#}"));
+                        if let Some(orig) = &focus {
+                            if let Some(local) = &local_focus_result {
+                                value["focus"] = match local {
+                                    Ok(val) => val.clone(),
+                                    Err(err) => focus_failure(
+                                        orig,
+                                        "face_detection_failed",
+                                        format!("on-device face detection failed: {err:#}"),
+                                        1,
+                                    ),
+                                };
+                            } else {
+                                value["focus"] = match (&cached_focus, served.focus) {
+                                    (Some((answer, det)), _) => {
+                                        face_plan.cached_focus_json(orig, answer.clone(), det.clone())
                                     }
-                                    result
-                                }
-                                (None, None) => bail!("no focus answer was produced"),
-                            };
+                                    (None, Some(result)) => face_plan.finalize_vlm_focus(
+                                        result,
+                                        &model,
+                                        spend.value(),
+                                        custom_detected.as_deref(),
+                                        item.focus.as_deref().zip(item.focus_meta.as_ref()),
+                                        orig,
+                                    ),
+                                    (None, None) => bail!("no focus answer was produced"),
+                                };
+                            }
                         }
                         Ok(value)
                     })();
@@ -1294,11 +1428,20 @@ fn frames_with_api(
                                 }
                                 None => value["error"] = json!(format!("{error:#}")),
                             }
-                            if let Some(run) = &run {
-                                value["focus"] = match &cached_focus {
-                                    Some(answer) => cached_focus_value(run, answer.clone()),
-                                    None => focus_failure(
-                                        run.focus,
+                            if let Some(orig) = &focus {
+                                value["focus"] = match (&local_focus_result, &cached_focus) {
+                                    (Some(Ok(val)), _) => val.clone(),
+                                    (Some(Err(err)), _) => focus_failure(
+                                        orig,
+                                        "face_detection_failed",
+                                        format!("on-device face detection failed: {err:#}"),
+                                        1,
+                                    ),
+                                    (None, Some((answer, det))) => {
+                                        face_plan.cached_focus_json(orig, answer.clone(), det.clone())
+                                    }
+                                    (None, None) => focus_failure(
+                                        orig,
                                         "focus_request_failed",
                                         format!("the request failed: {error:#}"),
                                         1,
@@ -1415,7 +1558,11 @@ fn frames_with_api(
         "cast_matches are advisory text-description matches, not identification. They fail when the deciding feature is not visible or people look alike; confirm by viewing the frame.",
     ];
     if focus.is_some() {
-        notes.push("focus answers are cached separately per frame, model, cast, focus text and schema: a description cached by any earlier run is reused and only the focus is requested. Coordinates are model estimates (normalized 0..1, origin top-left, boxes [x1, y1, x2, y2]); view the frame image before relying on one.");
+        if !face_plan.uses_vlm_focus() {
+            notes.push("focus face boxes come from the on-device YuNet detector (source: \"detected\", normalized 0..1, origin top-left, [x1, y1, x2, y2]) and are cached separately by source hash, frame time, size, detector version, weights SHA-256 and thresholds.");
+        } else {
+            notes.push("focus answers are cached separately per frame, model, cast, focus text and schema: a description cached by any earlier run is reused and only the focus is requested. Coordinates from the vision model are model estimates (source: \"estimated\", normalized 0..1, origin top-left, boxes [x1, y1, x2, y2]); view the frame image before relying on one.");
+        }
     }
     finish(
         json!({
@@ -1435,7 +1582,14 @@ fn frames_with_api(
             "uncosted_requests": uncosted,
             "known_cost_usd": spent,
             "cast": cast.as_ref().map(|c| c.people.iter().map(|p| &p.name).collect::<Vec<_>>()),
-            "focus": focus_report(focus.as_ref(), structured, would_request > 0),
+            "face_detector": face_plan.report_summary(focus.is_some(), args.face_detector),
+            "focus": focus_report(
+                focus.as_ref(),
+                structured,
+                would_request > 0 && face_plan.uses_vlm_focus(),
+                face_plan.source_label(),
+                face_plan.detector_version(),
+            ),
             "frames": frames,
             "notes": notes,
         }),
@@ -1546,13 +1700,13 @@ fn video_with_api(
     let (data_policy, routing_note) = routing(&target)?;
     let mut value = json!({"source":info.path,"source_sha256":source_sha256,"model":model,"provider":target.provider.name,"prompt_version":VIDEO_PROMPT_VERSION,
         "range":{"start":args.start,"duration":args.duration},"encoding":encode,"data_policy":data_policy,"routing_note":routing_note,
-        "focus_request": focus_report(focus.as_ref(), structured, need != Need::Nothing && !args.dry_run),
+        "focus_request": focus_report(focus.as_ref(), structured, need != Need::Nothing && !args.dry_run, "estimated", None),
         "notes":["Times in the model output are approximate clip-relative seconds; source_* fields add the range start.","Descriptions are model observations of a reduced-resolution clip; confirm important moments with review sheet.",
             "A focus answer is cached apart from the description: a cached description is reused and only the focus is requested. Times in it are clip-relative (add focus.clip_start); coordinates are model estimates, normalized 0..1 from the top-left."]});
     let focus_value = |answer: Value, cached: bool| {
         let focus = focus.as_ref().expect("focus");
         json!({"instructions_sha256":focus.instructions_sha256,"schema_sha256":focus.schema_sha256,
-            "answer":answer,"cached":cached,"clip_start":args.start})
+            "source":"estimated","answer":answer,"cached":cached,"clip_start":args.start})
     };
     if args.dry_run {
         value["cached"] = json!(general.is_some());
@@ -1619,6 +1773,7 @@ fn video_with_api(
         kind: "clip",
         general_prompt: &prompt,
         context: &cast_context,
+        focus_context: "",
         media: json!({"type":"video_url","video_url":{"url":format!("data:video/mp4;base64,{}",STANDARD.encode(std::fs::read(&clip)?))}}),
         max_tokens: 2500,
     };
@@ -1634,6 +1789,7 @@ fn video_with_api(
                 description: description.clone(),
                 usage: usage.clone(),
                 meta: Some(with_created(&meta)),
+                detected_faces: None,
             },
             None,
         )
@@ -1650,6 +1806,7 @@ fn video_with_api(
         (None, _, _) => None,
         (Some(_), Some(answer), _) => Some(focus_value(answer, true)),
         (Some(_), None, Some(mut result)) => {
+            result["source"] = json!("estimated");
             if result.get("answer").is_some()
                 && let (Some(path), Some(meta)) = (&focus_cache, &focus_meta)
                 && let Err(error) = write_cached(
@@ -1660,6 +1817,7 @@ fn video_with_api(
                         description: result["answer"].clone(),
                         usage: json!({"cost_usd": spend.value()}),
                         meta: Some(with_created(meta)),
+                        detected_faces: None,
                     },
                     focus.as_ref(),
                 )
@@ -1722,230 +1880,4 @@ fn video_with_api(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frames_send_fresh_extraction_after_cache_image_is_replaced() {
-        use std::io::{Read, Write};
-        let dir = tempfile::tempdir().unwrap();
-        let video = dir.path().join("v.mp4");
-        let output = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=red:s=160x90:r=30:d=1",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&video)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let cache = dir.path().join("cache");
-        let image = cache
-            .join("assets")
-            .join(media::file_sha256(&video).unwrap())
-            .join("exact-frames")
-            .join(format!("{:015.6}-w{FRAME_FIT}.jpg", 0.0));
-        let args = FrameArgs {
-            source: video,
-            start: 0.0,
-            duration: None,
-            around: None,
-            window: 1.0,
-            every: Some(30),
-            interval: None,
-            cast: None,
-            transcript: None,
-            focus: FocusArgs::default(),
-            model: Some("fixture/frames".into()),
-            max_frames: 1,
-            concurrency: 1,
-            dry_run: false,
-            cache_dir: Some(cache),
-            output: None,
-            overwrite: false,
-        };
-        let private = dir.path().join("private.txt");
-        std::fs::write(&private, b"private input must never be sent").unwrap();
-        let mut fixture = None;
-        let mut expected = Vec::new();
-        let result = frames_with_api(&args, |_| {
-            expected = std::fs::read(&image)?;
-            assert!(expected.starts_with(b"\xff\xd8"));
-            // Swap the published cache after extraction. Reading it for the
-            // request would disclose the private file even with atomic publication.
-            #[cfg(unix)]
-            {
-                std::fs::remove_file(&image)?;
-                std::os::unix::fs::symlink(&private, &image)?;
-            }
-            #[cfg(not(unix))]
-            std::fs::write(&image, b"private input must never be sent")?;
-            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-            listener.set_nonblocking(true)?;
-            let base = format!("http://{}", listener.local_addr()?);
-            fixture = Some(std::thread::spawn(move || {
-                let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            assert!(std::time::Instant::now() < deadline, "no loopback request");
-                            std::thread::sleep(Duration::from_millis(10));
-                        }
-                        Err(error) => panic!("accepting loopback request: {error}"),
-                    }
-                };
-                // Accepted sockets inherit O_NONBLOCK from the listener on macOS, not Linux.
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut headers = Vec::new();
-                let mut byte = [0];
-                while !headers.ends_with(b"\r\n\r\n") {
-                    stream.read_exact(&mut byte).unwrap();
-                    headers.push(byte[0]);
-                    assert!(headers.len() < 8192);
-                }
-                let headers = String::from_utf8(headers).unwrap().to_ascii_lowercase();
-                let length: usize = headers
-                    .lines()
-                    .find_map(|line| {
-                        line.strip_prefix("content-length:")
-                            .map(|n| n.trim().parse().unwrap())
-                    })
-                    .unwrap();
-                assert!(length < 1024 * 1024);
-                let mut body = vec![0; length];
-                stream.read_exact(&mut body).unwrap();
-                let request: Value = serde_json::from_slice(&body).unwrap();
-                let url = request["messages"][0]["content"][1]["image_url"]["url"]
-                    .as_str()
-                    .unwrap();
-                let sent = STANDARD
-                    .decode(url.strip_prefix("data:image/jpeg;base64,").unwrap())
-                    .unwrap();
-                let reply = serde_json::to_vec(&json!({"choices":[{"message":{"content":"{\"summary\":\"red frame\"}"}}],"usage":{"cost":0}})).unwrap();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    reply.len()
-                )
-                .unwrap();
-                stream.write_all(&reply).unwrap();
-                sent
-            }));
-            Ok(openrouter::Client::for_test(
-                base,
-                None,
-                Duration::from_secs(5),
-            ))
-        });
-        let sent = fixture.unwrap().join().unwrap();
-        let report = result.unwrap();
-        assert_eq!(report["counts"]["described"], 1);
-        assert_eq!(sent, expected);
-        assert_eq!(
-            std::fs::read(&private).unwrap(),
-            b"private input must never be sent"
-        );
-    }
-
-    #[test]
-    fn cache_keys_depend_on_frame_provider_model_and_cast_only() {
-        let cast = Cast {
-            version: 1,
-            people: vec![CastMember {
-                name: "Ralph".into(),
-                description: "grey suit".into(),
-            }],
-        };
-        let target = |reference: &str| {
-            crate::providers::resolve(
-                reference,
-                &std::collections::BTreeMap::from([(
-                    "local".to_owned(),
-                    crate::providers::ProviderConfig {
-                        base_url: crate::providers::OPENROUTER_BASE.into(),
-                        key_env: None,
-                        headers: Default::default(),
-                        timeout_seconds: None,
-                    },
-                )]),
-            )
-            .unwrap()
-        };
-        let m = target("m");
-        let a = frame_cache_key("ab", 1.0, 768, &m, None).unwrap();
-        assert_eq!(a, frame_cache_key("ab", 1.0000001, 768, &m, None).unwrap());
-        assert_ne!(a, frame_cache_key("ab", 1.04, 768, &m, None).unwrap());
-        assert_ne!(
-            a,
-            frame_cache_key("ab", 1.0, 768, &target("n"), None).unwrap()
-        );
-        assert_ne!(a, frame_cache_key("ab", 1.0, 768, &m, Some(&cast)).unwrap());
-        // A differently fitted frame (rotated footage) is a different request.
-        assert_ne!(a, frame_cache_key("ab", 1.0, 432, &m, None).unwrap());
-        // Same model name and base URL on another provider never shares entries.
-        assert_ne!(
-            a,
-            frame_cache_key("ab", 1.0, 768, &target("local:m"), None).unwrap()
-        );
-        assert!(frame_prompt(Some(&cast)).contains("- Ralph: grey suit"));
-    }
-    #[test]
-    fn general_cache_keys_are_pinned_and_focus_keys_extend_them() {
-        // Computed independently from the key layout; a change here orphans
-        // every existing description cache, focus or not.
-        let target = crate::providers::resolve("vendor/model", &Default::default()).unwrap();
-        let sha = "ab".repeat(32);
-        let frame = frame_cache_key(&sha, 1.5, 768, &target, None).unwrap();
-        assert_eq!(
-            frame,
-            "d8ac6a36988281ca233b50059b4093cd583236ac230292384610a9308498737b"
-        );
-        let video = video_cache_key(
-            &sha,
-            2.0,
-            3.0,
-            "h264-crf28-upright-h480-noaudio",
-            &target,
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            video,
-            "ca843918427bebc0419bcc3bea421f747652c3a8632c989d541f8619df6b6cad"
-        );
-        let faces = focus::load(&["faces".into()], None, None).unwrap().unwrap();
-        let hands = focus::load(&["hands".into()], None, None).unwrap().unwrap();
-        let a = focus_cache_key(&frame, &faces);
-        assert_ne!(a, frame);
-        assert_ne!(a, focus_cache_key(&frame, &hands));
-        assert_ne!(a, focus_cache_key(&video, &faces));
-        let other = frame_cache_key(&sha, 2.0, 768, &target, None).unwrap();
-        assert_ne!(a, focus_cache_key(&other, &faces));
-    }
-
-    #[test]
-    fn need_follows_what_is_cached() {
-        assert_eq!(need(true, false, false), Need::Nothing);
-        assert_eq!(need(true, true, true), Need::Nothing);
-        assert_eq!(need(true, true, false), Need::FocusOnly);
-        assert_eq!(need(false, true, false), Need::Combined);
-        assert_eq!(need(false, true, true), Need::Plain);
-        assert_eq!(need(false, false, false), Need::Plain);
-    }
-}
+mod tests;

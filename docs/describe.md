@@ -25,9 +25,11 @@ skywrite describe frames interview.mp4 --every 30 -o survey.json
 skywrite describe frames interview.mp4 --around 125.4 --window 1 -o cut-125.json
 # Check counts and cache hits first; makes no requests (would_request)
 skywrite describe frames interview.mp4 --interval 2 --dry-run
-# Ask for exactly what you need from each frame, in a fixed JSON shape
+# Built-in on-device face detection (normalized 0..1 boxes + confidence, source: "detected")
+skywrite describe frames interview.mp4 --interval 1 --focus faces -o faces-out.json
+# Ask for anything else from each frame, in a fixed JSON shape
 skywrite describe frames interview.mp4 --interval 1 \
-  --focus "bounding box of every visible human face" --focus-schema faces.json -o faces-out.json
+  --focus "what text is legible on the sign" --focus-schema sign.json -o signs.json
 # What is already cached for this source (read-only)
 skywrite describe cache interview.mp4
 ```
@@ -54,8 +56,10 @@ image issues and a one-sentence summary. `--transcript words.json` attaches the
 words spoken around each frame without sending them to the model.
 
 `--dry-run` extracts the frames and reports `frames`, `cached`, `to_describe`,
-`focus: {cached, to_answer}` (with `--focus`) and `would_request`: the requests this
-exact command would make (a corrective focus retry can add one per frame).
+`focus: {cached, to_answer}` (with `--focus`), `face_detector` (when `--focus`
+is set), and `would_request`: the vision-model requests this exact command would
+make (a corrective focus retry can add one per frame; on-device `--focus faces`
+adds zero vision-model focus requests).
 
 `--max-frames` (default 600) refuses runs where more frames need a request (a description and/or a focus answer; a corrective focus retry can add one more request per frame);
 raise it deliberately for long sources. `--concurrency` (default 4, up to 16) sets
@@ -82,7 +86,8 @@ hand holds the cup), add `--focus TEXT` (repeatable, joined in order) or
 carries a `focus` object beside the unchanged `description`:
 
 ```json
-"focus": {"instructions_sha256": "…", "schema_sha256": "…", "answer": {"faces": [{"box": [0.41, 0.12, 0.58, 0.47], "position": "center"}]},
+"focus": {"instructions_sha256": "…", "schema_sha256": "…", "source": "estimated",
+          "answer": {"sign_text": "EXIT", "box": [0.41, 0.12, 0.58, 0.47]},
           "cached": false, "response_format": "json_object", "attempts": 1, "clamped": 0}
 ```
 
@@ -90,10 +95,75 @@ An answer that needed the corrective retry has `attempts: 2` and `first_attempt_
 the retry fixed).
 
 The report's top-level `focus` gives the focus identity (`sha256`, a `preview`),
-`prompt_version` (`focus-v1`) and `structured_outputs`, and `counts.focus` has
+`prompt_version` (`focus-v1`), `source` (`"detected"` or `"estimated"`), optional
+`detector` metadata, and `structured_outputs`, and `counts.focus` has
 `cached`, `answered` and `failed`. Focus text is limited to 16 items and 4000 bytes
 together; control characters other than newlines and tabs are refused. Whitespace
 at line ends and around items does not change the identity.
+
+### Built-in on-device face detection (`--focus faces`)
+
+For face bounding boxes on `describe frames`, pass `--focus faces` (without a
+custom `--focus-schema`). Skywrite runs the pure-Rust on-device YuNet detector
+(`ondevice:yunet-2023mar`, 233 KB, MIT license, SHA-256 verified) directly on
+each extracted upright frame, without sending a focus request to the vision model:
+
+```sh
+skywrite models download ondevice:yunet-2023mar        # pre-fetch once for offline use
+skywrite describe frames interview.mp4 --interval 1 --focus faces -o faces.json
+# Or auto-approve the first-use download when online:
+skywrite describe frames interview.mp4 --interval 1 --focus faces --yes -o faces.json
+```
+
+Each frame's `focus` object has `source: "detected"`, detector metadata
+(`detector`, `detector_version`, `score_threshold`, `nms_threshold`), and
+`answer.faces`:
+
+```json
+"focus": {
+  "source": "detected",
+  "detector": "ondevice:yunet-2023mar",
+  "detector_version": "yunet-2023mar-v1",
+  "score_threshold": 0.6,
+  "nms_threshold": 0.3,
+  "answer": {
+    "faces": [
+      {"box": [0.599, 0.5452, 0.7662, 0.8372], "confidence": 0.939, "source": "detected"}
+    ]
+  },
+  "cached": false
+}
+```
+
+Flags controlling the detector on `describe frames`:
+
+- `--face-detector auto|on|off` (default `auto`):
+  - `auto`: for `--focus faces`, uses YuNet when downloaded (or after prompting
+    on an interactive terminal, or immediately with `--yes`). If the weights are
+    not downloaded non-interactively, the user declines, or the download cannot
+    reach the network, `auto` falls back to vision-model face estimates labelled
+    `source: "estimated"` (`confidence: null`) and records the reason in the
+    top-level `face_detector` report. Tampered or corrupt cached weights are
+    always refused with a hard error, even in `auto`.
+  - `on`: requires the on-device detector and fails with an offline-friendly
+    error naming `skywrite models download ondevice:yunet-2023mar` if
+    unavailable. With `--focus faces`, returns detected boxes; with any custom
+    `--focus` (with or without `--focus-schema`), runs YuNet on each frame,
+    passes the detected `0..1` boxes into the focus prompt as grounding context,
+    and attaches `focus.detected_faces` alongside the model's `focus.answer`
+    (`source: "estimated"`).
+  - `off`: disables on-device detection and uses vision-model estimates
+    (`source: "estimated"`).
+- `--face-threshold SCORE` (0.05..0.99, default `0.6`): minimum YuNet confidence
+  score.
+- `--yes`: auto-approve downloading `ondevice:yunet-2023mar` on first use
+  without prompting.
+
+When every frame's general description is already cached (from an earlier
+survey), `--focus faces` with the on-device detector makes zero vision-model
+requests (`would_request: 0`) and needs no API key. `skywrite doctor` reports
+the detector's installation, SHA-256 verification status, and pre-fetch command
+under `face_detector`.
 
 ### Exact shapes: `--focus-schema`
 
@@ -145,20 +215,26 @@ is `[x1, y1, x2, y2]` = left, top, right, bottom with `x1 < x2` and `y1 < y2`; a
 is `[x, y]`. Multiply by the frame's pixel width and height for pixels. The prompt
 states this convention. For `x-skywrite` fields, values within 0.02 outside 0..1 are
 clamped (counted in `clamped`) and anything else, pixel values or inverted boxes is a
-mismatch. Coordinates are **model estimates**, not detector output: small local models
-are often far off, and even strong models are loose. Look at the frame (`image` in each
-result) before relying on one. A dedicated on-device face detector is planned.
+mismatch. Always check `focus.source`: boxes from the on-device YuNet detector
+are labelled `"detected"` with a `confidence` score; boxes from a vision model
+are labelled `"estimated"` (small local models are often far off, and even strong
+models are loose — look at the frame `image` before relying on an estimate).
 
 ### Focus caching
 
 The general description cache is unchanged: same key, so existing caches still hit. A
 focus answer is cached apart from it (`focus-answers/`), keyed by everything the
-description depends on plus the normalized focus text, the schema and the focus prompt
-version. Then:
+description depends on plus the normalized focus text, the schema, the focus prompt
+version, and — whenever the on-device face detector runs — the detector version
+(`yunet-2023mar-v1`), weights SHA-256, score threshold and NMS threshold. Detected
+`--focus faces` entries are keyed independently of the vision model, so changing
+`--model` reuses already-detected face boxes. Then:
 
-- nothing cached: **one** request returns both, and both are stored;
+- nothing cached: **one** request returns both (or, for detected `--focus faces`,
+  one description request plus local face detection), and both are stored;
 - the description cached (by any earlier run, with or without a focus): a focus-only
-  request that does not ask for or pay for the description again;
+  request that does not ask for or pay for the description again (or zero API
+  requests when on-device `--focus faces` runs);
 - both cached: no request and no key.
 
 A different focus text or schema re-asks only the focus. There is no reason to leave
@@ -177,8 +253,9 @@ skywrite describe cache interview.mp4 --kind focus --focus "bounding box of ever
 
 Lists what is cached for the source's content (a renamed or copied file lists the same
 entries): groups by kind (`frame`, `video`, `focus`), provider, model, prompt version,
-`cast_sha256` and, for focus entries, the focus identity with a short preview of the
-text. Each group has `entries`, `frame_times` as compact ranges
+`cast_sha256` and, for focus entries, `groups[].focus` with the focus identity, a short
+preview of the text, and `source`, `detector`, `detector_version` and `score_threshold`
+when present. Each group has `entries`, `frame_times` as compact ranges
 (`{start, end, step, count}`; every cached time is `start + i*step` within 1 µs) or video `ranges`, `bytes` and `created` (first/last, unix
 seconds); the report adds totals and the cached exact-frame images. `--model`, `--focus`
 and `--kind` filter. It is read-only and makes no requests. Entries written before

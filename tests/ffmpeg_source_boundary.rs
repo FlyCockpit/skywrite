@@ -264,7 +264,11 @@ fn production_ffmpeg_invocations_stay_inside_shared_boundary() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     // These external modules are fixtures only, and their cfg gates are checked
     // here explicitly. No filename-based blanket exemption for future sources.
-    for (parent, module) in [("lib.rs", "test_tls"), ("project.rs", "tests")] {
+    for (parent, module) in [
+        ("lib.rs", "test_tls"),
+        ("project.rs", "tests"),
+        ("describe.rs", "tests"),
+    ] {
         let source = fs::read_to_string(root.join(parent)).unwrap();
         let ts = tokens(&source);
         assert!(ts.windows(10).any(|w| matches(
@@ -277,7 +281,7 @@ fn production_ffmpeg_invocations_stay_inside_shared_boundary() {
     sources(&root, &mut files);
     for file in files {
         let relative = file.strip_prefix(&root).unwrap().to_str().unwrap();
-        if ["test_tls.rs", "project/tests.rs"].contains(&relative) {
+        if ["test_tls.rs", "project/tests.rs", "describe/tests.rs"].contains(&relative) {
             continue;
         }
         let source = fs::read_to_string(&file).unwrap();

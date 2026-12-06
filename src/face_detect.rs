@@ -98,7 +98,7 @@ impl FaceDetector {
         let spec = ondevice::face_detector_spec();
         match ondevice::try_read_verified_bytes(spec, cache_dir)? {
             VerifiedBytes::Missing => bail!(
-                "on-device face detector {} is not downloaded ({}, {} license). Pre-fetch it once with `{}`; after that face detection works offline",
+                "on-device face detector {} is not downloaded ({}, {} license). Pre-fetch it once with `{}` or pass --yes on `describe frames --focus faces` when online; after that face detection works offline",
                 ondevice::reference(spec),
                 ondevice::format_size(spec.bytes),
                 spec.license,
@@ -277,7 +277,7 @@ pub(crate) fn prepare_with(
             Some(true) => true,
             Some(false) => {
                 let message = format!(
-                    "on-device face detector download declined; pre-fetch anytime with `{}`",
+                    "on-device face detector download declined; pre-fetch anytime with `{}` or pass --yes",
                     prefetch_command()
                 );
                 if mode == DetectorMode::On {
@@ -290,7 +290,7 @@ pub(crate) fn prepare_with(
             }
             None => {
                 let message = format!(
-                    "on-device face detector {} ({}, {} license) is not downloaded and stdin is not interactive; pre-fetch once with `{}` (works offline once cached)",
+                    "on-device face detector {} ({}, {} license) is not downloaded and stdin is not interactive; pre-fetch once with `{}` or pass --yes when online (works offline once cached)",
                     ondevice::reference(spec),
                     ondevice::format_size(spec.bytes),
                     spec.license,
@@ -402,7 +402,7 @@ pub fn doctor_report(cache_dir: Option<&Path>) -> Value {
         }
         Ok(VerifiedBytes::Missing) => {
             report["hint"] = json!(format!(
-                "Not downloaded yet ({}, {} license). Pre-fetch with `{}`.",
+                "Not downloaded yet ({}, {} license). Pre-fetch with `{}` or pass --yes on `describe frames --focus faces`.",
                 ondevice::format_size(spec.bytes),
                 spec.license,
                 prefetch_command()
@@ -869,6 +869,7 @@ mod tests {
         .unwrap();
         let text = format!("{err:#}");
         assert!(text.contains("skywrite models download ondevice:yunet-2023mar"));
+        assert!(text.contains("--yes"));
         assert!(text.contains("offline"));
 
         // Auto + --yes + offline/network failure (typed NetworkDownloadError): falls back cleanly.

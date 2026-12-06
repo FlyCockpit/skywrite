@@ -172,7 +172,10 @@ class Handler(BaseHTTPRequestHandler):
         prompt = first[0].get('text', '') if isinstance(first, list) else str(first)
         if 'FOCUS TASK' in prompt:
             # Focus answers: good boxes, or (by model name) wrong ones first.
-            good = {'faces': [{'box': [0.1, 0.2, 0.4, 0.8], 'position': 'left'}]}
+            if 'Find the bounding box of every visible human face.' in prompt:
+                good = {'faces': [{'box': [0.1, 0.2, 0.4, 0.8]}]}
+            else:
+                good = {'faces': [{'box': [0.1, 0.2, 0.4, 0.8], 'position': 'left'}]}
             bad = {'faces': [{'box': [0.6, 0.2, 0.3, 0.8], 'position': 'left'}]}
             retry = len(messages) > 1
             with Handler.state_lock:
