@@ -62,6 +62,16 @@ fn doctor_reports_libass_and_rubberband_when_present() {
         report["face_detector"]["prefetch"],
         "skywrite models download ondevice:yunet-2023mar"
     );
+    assert_eq!(report["face_matcher"]["model"], "ondevice:sface-2021dec");
+    assert_eq!(report["face_matcher"]["engine"], "tract-onnx");
+    assert_eq!(report["face_matcher"]["available"], true);
+    assert_eq!(report["face_matcher"]["downloaded"], false);
+    assert_eq!(report["face_matcher"]["metric"], "cosine");
+    assert_eq!(report["face_matcher"]["default_threshold"], 0.363);
+    assert_eq!(
+        report["face_matcher"]["prefetch"],
+        "skywrite models download ondevice:sface-2021dec"
+    );
 }
 
 #[test]

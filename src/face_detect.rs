@@ -62,6 +62,27 @@ pub struct DetectedFace {
     pub source: String,
 }
 
+/// One detected face paired with its 5 YuNet facial landmarks in source image
+/// pixel coordinates (`[right_eye, left_eye, nose_tip, right_mouth, left_mouth]`).
+///
+/// Intentionally does NOT implement `Serialize`, and its `Debug` implementation
+/// redacts the landmark coordinates so face geometry is never emitted to logs
+/// or JSON outputs.
+#[derive(Clone, PartialEq)]
+pub struct DetectedFaceWithLandmarks {
+    pub face: DetectedFace,
+    pub landmarks_px: [[f64; 2]; 5],
+}
+
+impl std::fmt::Debug for DetectedFaceWithLandmarks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetectedFaceWithLandmarks")
+            .field("face", &self.face)
+            .field("landmarks_px", &"[redacted; 5]")
+            .finish()
+    }
+}
+
 /// Outcome of preparing the on-device face detector for a command.
 pub enum PreparedDetector {
     Ready(FaceDetector),
@@ -145,7 +166,21 @@ impl FaceDetector {
         self.detect_rgb(width, height, &rgb, score_threshold, nms_threshold)
     }
 
+    /// Detect faces and their 5 source-pixel landmarks in a JPEG or PNG image buffer.
+    pub fn detect_image_bytes_with_landmarks(
+        &self,
+        bytes: &[u8],
+        score_threshold: f32,
+        nms_threshold: f32,
+    ) -> Result<Vec<DetectedFaceWithLandmarks>> {
+        let (width, height, rgb) = decode_image_rgb(bytes)?;
+        self.detect_rgb_with_landmarks(width, height, &rgb, score_threshold, nms_threshold)
+    }
+
     /// Detect faces in an interleaved 8-bit RGB image (`width * height * 3` bytes).
+    ///
+    /// Keeps box-only detection independent of keypoint tensors (`kps_*`) so
+    /// malformed landmarks never alter or drop detected bounding boxes.
     pub fn detect_rgb(
         &self,
         width: usize,
@@ -195,6 +230,68 @@ impl FaceDetector {
             cls,
             obj,
             bbox,
+            scaled_w,
+            scaled_h,
+            score_threshold,
+            nms_threshold,
+        )
+    }
+
+    /// Detect faces and their 5 source-pixel YuNet landmarks in an interleaved
+    /// 8-bit RGB image (`width * height * 3` bytes).
+    pub fn detect_rgb_with_landmarks(
+        &self,
+        width: usize,
+        height: usize,
+        rgb: &[u8],
+        score_threshold: f32,
+        nms_threshold: f32,
+    ) -> Result<Vec<DetectedFaceWithLandmarks>> {
+        let score_threshold = validate_threshold(score_threshold)?;
+        let nms_threshold = validate_nms_threshold(nms_threshold)?;
+        let expected_len = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(3))
+            .context("image dimensions overflow")?;
+        ensure!(
+            width > 0 && height > 0 && rgb.len() == expected_len,
+            "RGB buffer length {} does not match {width}x{height}x3",
+            rgb.len()
+        );
+        let (tensor, scaled_w, scaled_h) = preprocess_bgr_640(width, height, rgb)?;
+        let outputs = self
+            .model
+            .run(tvec!(tensor.into()))
+            .context("running on-device YuNet inference")?;
+        ensure!(
+            outputs.len() == 12,
+            "YuNet returned {} output tensors instead of 12",
+            outputs.len()
+        );
+        let mut views = Vec::with_capacity(12);
+        for output in outputs.iter().take(12) {
+            views.push(
+                output
+                    .to_plain_array_view::<f32>()
+                    .context("reading YuNet f32 output tensor")?,
+            );
+        }
+        let slice = |index: usize| -> Result<&[f32]> {
+            views[index]
+                .as_slice()
+                .context("YuNet output tensor is not contiguous")
+        };
+        let cls = [slice(0)?, slice(1)?, slice(2)?];
+        let obj = [slice(3)?, slice(4)?, slice(5)?];
+        let bbox = [slice(6)?, slice(7)?, slice(8)?];
+        let kps = [slice(9)?, slice(10)?, slice(11)?];
+        decode_yunet_outputs_with_landmarks(
+            cls,
+            obj,
+            bbox,
+            kps,
+            width,
+            height,
             scaled_w,
             scaled_h,
             score_threshold,
@@ -601,25 +698,73 @@ pub fn decode_yunet_outputs(
     score_threshold: f32,
     nms_threshold: f32,
 ) -> Result<Vec<DetectedFace>> {
+    let dummy_kps = [
+        vec![0.0f32; (INPUT_SIZE / STRIDES[0]) * (INPUT_SIZE / STRIDES[0]) * 10],
+        vec![0.0f32; (INPUT_SIZE / STRIDES[1]) * (INPUT_SIZE / STRIDES[1]) * 10],
+        vec![0.0f32; (INPUT_SIZE / STRIDES[2]) * (INPUT_SIZE / STRIDES[2]) * 10],
+    ];
+    Ok(decode_yunet_outputs_with_landmarks(
+        cls,
+        obj,
+        bbox,
+        [&dummy_kps[0], &dummy_kps[1], &dummy_kps[2]],
+        scaled_w,
+        scaled_h,
+        scaled_w,
+        scaled_h,
+        score_threshold,
+        nms_threshold,
+    )?
+    .into_iter()
+    .map(|item| item.face)
+    .collect())
+}
+
+/// Decode YuNet's 3-stride raw outputs (`cls`, `obj`, `bbox`, `kps` for strides
+/// 8, 16, 32) into normalized `0..1` boxes and 5 source-pixel landmarks with
+/// greedy NMS applied.
+#[allow(clippy::too_many_arguments)]
+pub fn decode_yunet_outputs_with_landmarks(
+    cls: [&[f32]; 3],
+    obj: [&[f32]; 3],
+    bbox: [&[f32]; 3],
+    kps: [&[f32]; 3],
+    src_w: usize,
+    src_h: usize,
+    scaled_w: usize,
+    scaled_h: usize,
+    score_threshold: f32,
+    nms_threshold: f32,
+) -> Result<Vec<DetectedFaceWithLandmarks>> {
     let score_threshold = validate_threshold(score_threshold)?;
     let nms_threshold = validate_nms_threshold(nms_threshold)?;
+    ensure!(
+        src_w > 0 && src_h > 0,
+        "source dimensions {src_w}x{src_h} must be positive"
+    );
     ensure!(
         scaled_w > 0 && scaled_w <= INPUT_SIZE && scaled_h > 0 && scaled_h <= INPUT_SIZE,
         "scaled dimensions {scaled_w}x{scaled_h} must be within 1..={INPUT_SIZE}"
     );
     let inv_w = 1.0 / scaled_w as f64;
     let inv_h = 1.0 / scaled_h as f64;
+    let scale_x = src_w as f64 * inv_w;
+    let scale_y = src_h as f64 * inv_h;
     let mut candidates = Vec::new();
     for (si, &stride) in STRIDES.iter().enumerate() {
         let cols = INPUT_SIZE / stride;
         let rows = INPUT_SIZE / stride;
         let cells = rows * cols;
         ensure!(
-            cls[si].len() == cells && obj[si].len() == cells && bbox[si].len() == cells * 4,
-            "stride {stride} tensor lengths ({}, {}, {}) do not match {cells} grid cells",
+            cls[si].len() == cells
+                && obj[si].len() == cells
+                && bbox[si].len() == cells * 4
+                && kps[si].len() == cells * 10,
+            "stride {stride} tensor lengths ({}, {}, {}, {}) do not match {cells} grid cells",
             cls[si].len(),
             obj[si].len(),
-            bbox[si].len()
+            bbox[si].len(),
+            kps[si].len()
         );
         for r in 0..rows {
             for c in 0..cols {
@@ -640,6 +785,21 @@ pub fn decode_yunet_outputs(
                 if !dx.is_finite() || !dy.is_finite() || !dw.is_finite() || !dh.is_finite() {
                     continue;
                 }
+                let mut landmarks_px = [[0.0f64; 2]; 5];
+                let mut valid_kps = true;
+                for (n, pt) in landmarks_px.iter_mut().enumerate() {
+                    let kx = kps[si][idx * 10 + 2 * n];
+                    let ky = kps[si][idx * 10 + 2 * n + 1];
+                    if !kx.is_finite() || !ky.is_finite() {
+                        valid_kps = false;
+                        break;
+                    }
+                    pt[0] = ((kx as f64 + c as f64) * stride as f64) * scale_x;
+                    pt[1] = ((ky as f64 + r as f64) * stride as f64) * scale_y;
+                }
+                if !valid_kps {
+                    continue;
+                }
                 // Guard exp() against overflow on malformed outputs.
                 let cx = (c as f64 + dx as f64) * stride as f64;
                 let cy = (r as f64 + dy as f64) * stride as f64;
@@ -650,16 +810,46 @@ pub fn decode_yunet_outputs(
                 let x2 = round6(((cx + bw * 0.5) * inv_w).clamp(0.0, 1.0));
                 let y2 = round6(((cy + bh * 0.5) * inv_h).clamp(0.0, 1.0));
                 if x1 < x2 && y1 < y2 {
-                    candidates.push(DetectedFace {
-                        bbox: [x1, y1, x2, y2],
-                        confidence: round6(score as f64),
-                        source: "detected".to_owned(),
+                    candidates.push(DetectedFaceWithLandmarks {
+                        face: DetectedFace {
+                            bbox: [x1, y1, x2, y2],
+                            confidence: round6(score as f64),
+                            source: "detected".to_owned(),
+                        },
+                        landmarks_px,
                     });
                 }
             }
         }
     }
-    Ok(nms(candidates, nms_threshold))
+    Ok(nms_with_landmarks(candidates, nms_threshold))
+}
+
+fn nms_with_landmarks(
+    mut candidates: Vec<DetectedFaceWithLandmarks>,
+    iou_threshold: f32,
+) -> Vec<DetectedFaceWithLandmarks> {
+    candidates.sort_by(|a, b| {
+        b.face
+            .confidence
+            .total_cmp(&a.face.confidence)
+            .then_with(|| a.face.bbox[0].total_cmp(&b.face.bbox[0]))
+            .then_with(|| a.face.bbox[1].total_cmp(&b.face.bbox[1]))
+            .then_with(|| a.face.bbox[2].total_cmp(&b.face.bbox[2]))
+            .then_with(|| a.face.bbox[3].total_cmp(&b.face.bbox[3]))
+    });
+    candidates.truncate(MAX_CANDIDATES);
+    let limit = iou_threshold as f64;
+    let mut kept: Vec<DetectedFaceWithLandmarks> = Vec::new();
+    for candidate in candidates {
+        if !kept
+            .iter()
+            .any(|other| iou(&candidate.face.bbox, &other.face.bbox) > limit)
+        {
+            kept.push(candidate);
+        }
+    }
+    kept
 }
 
 /// Intersection-over-Union of two `[x1, y1, x2, y2]` boxes.
@@ -788,6 +978,77 @@ mod tests {
         )
         .unwrap();
         assert_eq!(strict.len(), 1);
+    }
+
+    #[test]
+    fn decode_with_landmarks_scales_five_points_to_source_pixels_and_skips_non_finite() {
+        let mut cls = [vec![0.0f32; 6400], vec![0.0f32; 1600], vec![0.0f32; 400]];
+        let mut obj = [vec![0.0f32; 6400], vec![0.0f32; 1600], vec![0.0f32; 400]];
+        let mut bbox = [
+            vec![0.0f32; 6400 * 4],
+            vec![0.0f32; 1600 * 4],
+            vec![0.0f32; 400 * 4],
+        ];
+        let mut kps = [
+            vec![0.0f32; 6400 * 10],
+            vec![0.0f32; 1600 * 10],
+            vec![0.0f32; 400 * 10],
+        ];
+        // Stride 32 cell (c=5, r=4): source 1280x960 scaled 2x down to 640x480.
+        let idx = 4 * 20 + 5;
+        cls[2][idx] = 0.81;
+        obj[2][idx] = 1.0;
+        bbox[2][idx * 4 + 2] = 1.0;
+        bbox[2][idx * 4 + 3] = 1.0;
+        for n in 0..5 {
+            kps[2][idx * 10 + 2 * n] = 0.25 * n as f32;
+            kps[2][idx * 10 + 2 * n + 1] = 0.5 * n as f32;
+        }
+        // Second cell with NaN landmark must be skipped.
+        let bad_idx = 2 * 20 + 2;
+        cls[2][bad_idx] = 0.9;
+        obj[2][bad_idx] = 1.0;
+        bbox[2][bad_idx * 4 + 2] = 1.0;
+        bbox[2][bad_idx * 4 + 3] = 1.0;
+        kps[2][bad_idx * 10] = f32::NAN;
+
+        let faces = decode_yunet_outputs_with_landmarks(
+            [&cls[0], &cls[1], &cls[2]],
+            [&obj[0], &obj[1], &obj[2]],
+            [&bbox[0], &bbox[1], &bbox[2]],
+            [&kps[0], &kps[1], &kps[2]],
+            1280,
+            960,
+            640,
+            480,
+            0.6,
+            0.3,
+        )
+        .unwrap();
+        assert_eq!(faces.len(), 1);
+        for (n, pt) in faces[0].landmarks_px.iter().enumerate() {
+            let expected_x = ((0.25 * n as f64 + 5.0) * 32.0) * 2.0;
+            let expected_y = ((0.5 * n as f64 + 4.0) * 32.0) * 2.0;
+            assert!((pt[0] - expected_x).abs() < 1e-6);
+            assert!((pt[1] - expected_y).abs() < 1e-6);
+        }
+        // Landmarks must be redacted in Debug output.
+        let dbg = format!("{:?}", faces[0]);
+        assert!(dbg.contains("redacted"), "{dbg}");
+        assert!(!dbg.contains("320.0"), "{dbg}");
+
+        // Box-only detection remains independent of NaN keypoints and keeps both boxes.
+        let box_only = decode_yunet_outputs(
+            [&cls[0], &cls[1], &cls[2]],
+            [&obj[0], &obj[1], &obj[2]],
+            [&bbox[0], &bbox[1], &bbox[2]],
+            640,
+            480,
+            0.6,
+            0.3,
+        )
+        .unwrap();
+        assert_eq!(box_only.len(), 2);
     }
 
     #[test]

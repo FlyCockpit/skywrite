@@ -85,7 +85,7 @@ fn ondevice_is_a_reserved_built_in_transcription_provider() {
         .expect("ondevice listed");
     assert_eq!(
         ondevice["tasks"],
-        serde_json::json!(["transcription", "face-detection"])
+        serde_json::json!(["transcription", "face-detection", "face-matching"])
     );
     assert_eq!(ondevice["builtin"], true);
     assert!(
@@ -98,6 +98,11 @@ fn ondevice_is_a_reserved_built_in_transcription_provider() {
     let error = env.fails(&["defaults", "transcription", "set", "ondevice:yunet-2023mar"]);
     assert!(
         error.contains("face-detection model, not transcription"),
+        "{error}"
+    );
+    let error = env.fails(&["defaults", "transcription", "set", "ondevice:sface-2021dec"]);
+    assert!(
+        error.contains("face-matching model, not transcription"),
         "{error}"
     );
     let error = env.fails(&["defaults", "analysis", "set", MODEL]);
@@ -147,13 +152,19 @@ fn listing_shows_status_size_and_attribution_without_network() {
         "--input",
         "image",
     ]);
-    assert_eq!(image_models["models"].as_array().unwrap().len(), 1);
+    assert_eq!(image_models["models"].as_array().unwrap().len(), 2);
     assert_eq!(
         image_models["models"][0]["reference"],
         "ondevice:yunet-2023mar"
     );
     assert_eq!(image_models["models"][0]["license"], "MIT");
     assert_eq!(image_models["models"][0]["bytes"], 232_589u64);
+    assert_eq!(
+        image_models["models"][1]["reference"],
+        "ondevice:sface-2021dec"
+    );
+    assert_eq!(image_models["models"][1]["license"], "Apache-2.0");
+    assert_eq!(image_models["models"][1]["bytes"], 38_696_353u64);
     let face_task = env.ok(&[
         "models",
         "list",
@@ -167,8 +178,25 @@ fn listing_shows_status_size_and_attribution_without_network() {
         face_task["models"][0]["reference"],
         "ondevice:yunet-2023mar"
     );
+    let match_task = env.ok(&[
+        "models",
+        "list",
+        "--provider",
+        "ondevice",
+        "--task",
+        "face-matching",
+    ]);
+    assert_eq!(match_task["models"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        match_task["models"][0]["reference"],
+        "ondevice:sface-2021dec"
+    );
     assert!(
         env.fails(&["models", "list", "--task", "face-detection"])
+            .contains("provider ondevice")
+    );
+    assert!(
+        env.fails(&["models", "list", "--task", "face-matching"])
             .contains("provider ondevice")
     );
     let other = env.ok(&[

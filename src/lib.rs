@@ -48,5 +48,6 @@ pub mod review;
 
 pub mod describe;
 pub mod face_detect;
+pub mod face_match;
 
 pub mod import;

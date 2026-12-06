@@ -34,7 +34,7 @@ pub fn list_task_parser() -> clap::builder::PossibleValuesParser {
         TASKS
             .iter()
             .copied()
-            .chain(std::iter::once("face-detection"))
+            .chain(["face-detection", "face-matching"])
             .map(|task| {
                 let value = clap::builder::PossibleValue::new(task);
                 match task {
@@ -301,6 +301,7 @@ pub fn list(options: &ListOptions<'_>) -> Result<Value> {
         if provider.is_ondevice() {
             let task = match options.task {
                 Some("face-detection") => Some("face-detection"),
+                Some("face-matching") => Some("face-matching"),
                 Some(task) => {
                     let canonical = canonical_task(task)?;
                     crate::providers::check_task(canonical, &provider)?;
@@ -326,6 +327,11 @@ pub fn list(options: &ListOptions<'_>) -> Result<Value> {
         Some("face-detection") => {
             bail!(
                 "face-detection is served only by provider ondevice; run `skywrite models list --provider ondevice --task face-detection`"
+            );
+        }
+        Some("face-matching") => {
+            bail!(
+                "face-matching is served only by provider ondevice; run `skywrite models list --provider ondevice --task face-matching`"
             );
         }
         other => other.map(canonical_task).transpose()?,
@@ -493,6 +499,11 @@ fn list_custom(options: &ListOptions<'_>, provider: &crate::providers::Provider)
         Some("face-detection") => {
             bail!(
                 "face-detection is served only by provider ondevice; run `skywrite models list --provider ondevice --task face-detection`"
+            );
+        }
+        Some("face-matching") => {
+            bail!(
+                "face-matching is served only by provider ondevice; run `skywrite models list --provider ondevice --task face-matching`"
             );
         }
         other => other.map(canonical_task).transpose()?,

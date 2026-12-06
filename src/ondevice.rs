@@ -2,6 +2,7 @@
 //! computer and no key or account is involved:
 //! - `ondevice:parakeet-tdt-0.6b-v3` (transcription via transcribe.cpp / ggml)
 //! - `ondevice:yunet-2023mar` (face detection via pure-Rust tract-onnx)
+//! - `ondevice:sface-2021dec` (face matching via pure-Rust tract-onnx)
 //!
 //! Model files are downloaded only by explicit consent (`skywrite models
 //! download`, `transcribe --download`, or `describe frames --yes` / prompt)
@@ -16,6 +17,7 @@ use std::time::Duration;
 
 pub const PROVIDER: &str = "ondevice";
 pub const FACE_DETECTOR_ID: &str = "yunet-2023mar";
+pub const FACE_MATCHER_ID: &str = "sface-2021dec";
 
 /// One downloadable on-device model. Everything that decides the bytes is pinned.
 #[derive(Debug)]
@@ -69,6 +71,21 @@ pub const MODELS: &[Spec] = &[
         attribution: "YuNet face detection model (face_detection_yunet_2023mar.onnx) by Shiqi Yu / OpenCV Zoo (https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), licensed MIT.",
         languages: &[],
     },
+    Spec {
+        id: FACE_MATCHER_ID,
+        name: "OpenCV Zoo SFace Face Matcher (2021dec ONNX)",
+        task: "face-matching",
+        input_modality: "image",
+        output_modality: "json",
+        file: "face_recognition_sface_2021dec.onnx",
+        url: "https://huggingface.co/opencv/face_recognition_sface/resolve/3d7082438a6e4551e840c9b2bb60b71e8da4b524/face_recognition_sface_2021dec.onnx",
+        bytes: 38_696_353,
+        sha256: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+        source: "https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface",
+        license: "Apache-2.0",
+        attribution: "SFace face recognition model (face_recognition_sface_2021dec.onnx) by Yaoyao Zhong / OpenCV Zoo (https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface), licensed Apache-2.0.",
+        languages: &[],
+    },
 ];
 
 pub fn face_detector_spec() -> &'static Spec {
@@ -76,6 +93,13 @@ pub fn face_detector_spec() -> &'static Spec {
         .iter()
         .find(|spec| spec.id == FACE_DETECTOR_ID)
         .expect("pinned face detector spec")
+}
+
+pub fn face_matcher_spec() -> &'static Spec {
+    MODELS
+        .iter()
+        .find(|spec| spec.id == FACE_MATCHER_ID)
+        .expect("pinned face matcher spec")
 }
 
 pub fn format_size(bytes: u64) -> String {
@@ -364,7 +388,15 @@ impl std::error::Error for NetworkDownloadError {}
 fn not_downloaded(spec: &Spec) -> String {
     if spec.task == "face-detection" {
         format!(
-            "on-device face detector {} is not downloaded ({}, {} licence). Pre-fetch it once with `skywrite models download {}`, or pass --yes on `describe frames --focus faces` when online; after that face detection works offline",
+            "on-device face detector {} is not downloaded ({}, {} license). Pre-fetch it once with `skywrite models download {}`, or pass --yes on `describe frames --focus faces` when online; after that face detection works offline",
+            reference(spec),
+            format_size(spec.bytes),
+            spec.license,
+            reference(spec)
+        )
+    } else if spec.task == "face-matching" {
+        format!(
+            "on-device face matcher {} is not downloaded ({}, {} license). Pre-fetch it once with `skywrite models download {}` when online; after that face matching works offline",
             reference(spec),
             format_size(spec.bytes),
             spec.license,
@@ -465,7 +497,7 @@ pub fn provider_summary() -> Value {
         "base_url": null,
         "key_env": null,
         "key_present": false,
-        "tasks": ["transcription", "face-detection"],
+        "tasks": ["transcription", "face-detection", "face-matching"],
         "models": MODELS.iter().map(reference).collect::<Vec<_>>(),
         "engine": engine_summary(),
         "face_engine": face_engine_summary(),
@@ -1550,7 +1582,9 @@ mod tests {
             assert_eq!(spec.sha256.len(), 64);
             assert!(!spec.attribution.is_empty());
             assert!(
-                spec.attribution.contains("CC BY 4.0") || spec.attribution.contains("MIT"),
+                spec.attribution.contains("CC BY 4.0")
+                    || spec.attribution.contains("MIT")
+                    || spec.attribution.contains("Apache-2.0"),
                 "{}: {}",
                 spec.id,
                 spec.attribution
