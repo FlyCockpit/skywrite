@@ -35,7 +35,7 @@ Skywrite is a single Rust binary. It shells out to FFmpeg and ffprobe for all de
 
 Skywrite needs FFmpeg 5.1 or newer with `ffprobe` on your `PATH` (Homebrew installs `ffmpeg` automatically; on Debian or Ubuntu: `apt-get install ffmpeg`; for `libass`/`rubberband` see [Installation](#installation)).
 
-**1. Install.** Once v1.0.0 is published, install with Homebrew on macOS or Linux:
+**1. Install.** Install with Homebrew on macOS or Linux:
 
 ```sh
 brew install FlyCockpit/tap/skywrite
@@ -44,7 +44,7 @@ brew install FlyCockpit/tap/skywrite
 **Or download a prebuilt archive** from [GitHub releases](https://github.com/FlyCockpit/skywrite/releases), check it against `SHA256SUMS` and put the binary on your `PATH`:
 
 ```sh
-VERSION=1.0.0
+VERSION=1.1.0
 TARGET=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin
 BASE=https://github.com/FlyCockpit/skywrite/releases/download/v$VERSION
 curl -fsSLO "$BASE/skywrite-$VERSION-$TARGET.tar.gz"
@@ -56,7 +56,7 @@ install -m 0755 "skywrite-$VERSION-$TARGET/skywrite" ~/.local/bin/
 export PATH="$HOME/.local/bin:$PATH"   # add this line to your shell profile to keep it
 ```
 
-**Or build from source** (the only option until the first release is published). This needs Rust 1.91 or newer ([rustup](https://rustup.rs)), and cmake and a C++ compiler for the on-device transcription engine that the default build includes (on Debian or Ubuntu: `apt-get install cmake g++`). The first build compiles that engine's C++ and takes several minutes.
+**Or build from source.** This needs Rust 1.91 or newer ([rustup](https://rustup.rs)), and cmake and a C++ compiler for the on-device transcription engine that the default build includes (on Debian or Ubuntu: `apt-get install cmake g++`). The first build compiles that engine's C++ and takes several minutes.
 
 ```sh
 git clone https://github.com/FlyCockpit/skywrite.git
@@ -67,7 +67,7 @@ install -m 0755 target/release/skywrite ~/.local/bin/
 export PATH="$HOME/.local/bin:$PATH"   # add this line to your shell profile to keep it
 ```
 
-Without cmake or a C++ compiler, build with `cargo build --release --locked --no-default-features`. That build leaves out only on-device transcription: `ondevice:` models then report that the engine is missing.
+Without cmake or a C++ compiler, build with `cargo build --release --locked --no-default-features`. That build leaves out only on-device transcription: `ondevice:` transcription models then report that the engine is missing (on-device face detection and face matching are pure Rust and stay available).
 
 **2. Try it.** The `ffmpeg` line makes a 3-second test clip with color bars and a tone:
 
@@ -86,7 +86,7 @@ Skywrite needs FFmpeg 5.1 or newer and ffprobe on your `PATH` (the full test sui
 
 ### Homebrew
 
-Once v1.0.0 is published, install Skywrite on macOS (Apple silicon or Intel) or Linux (x86_64 or arm64) from the FlyCockpit tap:
+Install Skywrite on macOS (Apple silicon or Intel) or Linux (x86_64 or arm64) from the FlyCockpit tap:
 
 ```sh
 brew install FlyCockpit/tap/skywrite
