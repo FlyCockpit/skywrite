@@ -47,7 +47,7 @@ async-trait = "0.1"
 # cmake). Statically linked, CPU-only except Metal on Apple silicon. Building
 # without it (`--no-default-features`) needs no C++ toolchain; `ondevice:`
 # models then report that the engine is missing.
-transcribe-cpp = { version = "=0.4.2", default-features = false, optional = true }
+transcribe-cpp = { version = "=0.5.2", default-features = false, optional = true }
 
 # Pure-Rust ONNX inference for the on-device YuNet face detector (MIT/Apache-2.0).
 tract-onnx = { version = "=0.23.11", default-features = false }
