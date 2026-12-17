@@ -4,10 +4,11 @@ All notable changes to Skywrite are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.1.1 - 2026-12-17
 
 ### Security
 
+- Updated `serde_json` to 1.0.157 for RUSTSEC-2026-0649.
 - Replaced the yanked `serde`, `serde_core` and `serde_derive` 1.0.229 with 1.0.230; `cargo deny check` (advisories, bans, licenses, sources) passes again.
 
 ### Changed

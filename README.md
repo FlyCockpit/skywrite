@@ -44,7 +44,7 @@ brew install FlyCockpit/tap/skywrite
 **Or download a prebuilt archive** from [GitHub releases](https://github.com/FlyCockpit/skywrite/releases), check it against `SHA256SUMS` and put the binary on your `PATH`:
 
 ```sh
-VERSION=1.1.0
+VERSION=1.1.1
 TARGET=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin, x86_64-apple-darwin
 BASE=https://github.com/FlyCockpit/skywrite/releases/download/v$VERSION
 curl -fsSLO "$BASE/skywrite-$VERSION-$TARGET.tar.gz"
