@@ -4,6 +4,18 @@ All notable changes to Skywrite are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Security
+
+- Replaced the yanked `serde`, `serde_core` and `serde_derive` 1.0.229 with 1.0.230; `cargo deny check` (advisories, bans, licenses, sources) passes again.
+
+### Changed
+
+- `skywrite image render` embeds upstream Takumi 2.22.1 (was 2.20.0), and `renderer_version` and `skywrite doctor` report it. Templates may render differently: `@media (prefers-color-scheme: light)` rules now apply (before, `prefers-color-scheme` matched nothing), an empty `url()` in a style sheet loads nothing, and among equally matching faces of one font family the one registered last wins. Takumi 2.23 is not adopted because its `takumi-core` 0.40 does not build on Skywrite's minimum Rust 1.91.
+- Updated 63 semver-compatible Rust dependencies in `Cargo.lock` (including `rustls` 0.23.47, `aws-lc-rs` 1.20.0, `tokio` 1.54.2, `hyper` 1.13.1, `http` 1.6.0, `sha2` 0.11.3 and `zune-jpeg` 0.5.17) while keeping MSRV 1.91 and the exact pins of `object_store` and `transcribe-cpp`. `rustls` stays at 0.23.47 because 0.23.48 and later prefer P-384 over X25519 and send a P-384 classical key share instead of X25519, so the TLS key exchange order stays as documented.
+- CI runs `EmbarkStudios/cargo-deny-action` v2.1.4 (was v2.1.1).
+
 ## 1.1.0 - 2026-12-06
 
 ### Added

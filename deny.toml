@@ -5,6 +5,7 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+unmaintained = "all"
 ignore = [
     # Dated exceptions, expiring 2027-01-18. object_store =0.14.2 (latest; chrono and
     # humantime are unconditional deps) has no release without them. Drop each entry

@@ -35,7 +35,7 @@ flate2 = "1.1"
 # Already used by Takumi; inspect local image dimensions before decoding.
 imagesize = "0.15"
 # Original upstream stable renderer; HTML parsing and raster codecs are native.
-takumi = { version = "=2.20.0", default-features = false, features = ["from-html", "raster-backend", "png", "jpeg", "webp", "woff2"] }
+takumi = { version = "=2.22.1", default-features = false, features = ["from-html", "raster-backend", "png", "jpeg", "webp", "woff2"] }
 
 # Apache Arrow's maintained S3/R2 backend; credentials are supplied explicitly.
 object_store = { version = "=0.14.2", default-features = false, features = ["aws"] }
