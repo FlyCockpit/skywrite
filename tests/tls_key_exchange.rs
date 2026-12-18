@@ -2,12 +2,13 @@
 //!
 //! Skywrite builds its clients (OpenRouter, custom providers, generation,
 //! S3/R2, model and font downloads, public-URL checks) with reqwest's default
-//! Rustls configuration, so the effective key-exchange order is that of the
-//! aws-lc-rs provider with rustls's `prefer-post-quantum` feature (Cargo.toml).
-//! These tests read the first ClientHello that reqwest really sends to a
-//! loopback listener, so they fail if the feature is lost, if reqwest moves to
-//! another rustls than the one Cargo.toml configures, or if a client overrides
-//! the TLS configuration.
+//! Rustls configuration, so the effective key-exchange order is the default
+//! of the aws-lc-rs provider in the rustls that Cargo.toml requires (0.23.49
+//! or later): X25519MLKEM768, then P-384, X25519 and P-256. These tests read
+//! the first ClientHello that reqwest really sends to a loopback listener, so
+//! they fail if rustls changes that order, if reqwest moves to another rustls
+//! than the one Cargo.toml requires, or if a client overrides the TLS
+//! configuration.
 use rustls::NamedGroup;
 use std::io::{ErrorKind, Read};
 use std::net::TcpListener;
@@ -20,6 +21,8 @@ const SECP256R1: u16 = 0x0017;
 const SECP384R1: u16 = 0x0018;
 /// ML-KEM-768 encapsulation key (1184 bytes) + X25519 public key (32 bytes).
 const X25519MLKEM768_CLIENT_SHARE: usize = 1216;
+/// Uncompressed P-384 point: 0x04 + two 48-byte coordinates.
+const SECP384R1_CLIENT_SHARE: usize = 97;
 
 #[derive(Debug)]
 struct Offer {
@@ -117,13 +120,16 @@ fn capture_client_hello(listener: TcpListener) -> Offer {
 fn assert_prefers_hybrid(offer: &Offer) {
     assert_eq!(
         offer.supported_groups,
-        [X25519MLKEM768, X25519, SECP256R1, SECP384R1],
+        [X25519MLKEM768, SECP384R1, X25519, SECP256R1],
         "{offer:?}"
     );
     assert_eq!(
         offer.key_shares,
-        [(X25519MLKEM768, X25519MLKEM768_CLIENT_SHARE), (X25519, 32)],
-        "the first ClientHello must carry the hybrid share and a classical X25519 fallback"
+        [
+            (X25519MLKEM768, X25519MLKEM768_CLIENT_SHARE),
+            (SECP384R1, SECP384R1_CLIENT_SHARE)
+        ],
+        "the first ClientHello must carry the hybrid share and a classical P-384 fallback"
     );
 }
 
@@ -138,9 +144,9 @@ fn default_provider_lists_x25519mlkem768_first() {
         groups,
         [
             NamedGroup::X25519MLKEM768,
+            NamedGroup::secp384r1,
             NamedGroup::X25519,
             NamedGroup::secp256r1,
-            NamedGroup::secp384r1,
         ]
     );
 }
