@@ -36,7 +36,7 @@ flate2 = "1.1"
 # Already used by Takumi; inspect local image dimensions before decoding.
 imagesize = "0.15"
 # Original upstream stable renderer; HTML parsing and raster codecs are native.
-takumi = { version = "=2.22.1", default-features = false, features = ["from-html", "raster-backend", "png", "jpeg", "webp", "woff2"] }
+takumi = { version = "2.23.2", default-features = false, features = ["from-html", "raster-backend", "png", "jpeg", "webp", "woff2"] }
 
 # Apache Arrow's maintained S3/R2 backend; credentials are supplied explicitly.
 object_store = { version = "=0.14.2", default-features = false, features = ["aws"] }
@@ -51,7 +51,7 @@ async-trait = "0.1"
 transcribe-cpp = { version = "0.6.0", default-features = false, optional = true }
 
 # Pure-Rust ONNX inference for the on-device YuNet face detector (MIT/Apache-2.0).
-tract-onnx = { version = "=0.23.11", default-features = false }
+tract-onnx = { version = "0.23.12", default-features = false }
 # Already in the dependency tree via takumi; decode frame JPEGs and fixture PNGs.
 zune-jpeg = "0.5"
 png = "0.18"
@@ -69,6 +69,15 @@ ondevice = ["dep:transcribe-cpp"]
 # no checked-in certificate can expire. aws-lc-rs is already rustls's backend.
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 time = "0.3"
+
+# Keep debug test binaries small enough to link on this disk: a full
+# debuginfo `cargo test` needs ~510 MiB per test binary (~25 GiB total)
+# and lld dies with SIGBUS when the disk fills mid-link. Without
+# debuginfo each test binary is ~80 MiB and the whole suite fits.
+# Developers who want debuginfo can override with
+# CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = 0
 
 [profile.release]
 lto = "thin"
