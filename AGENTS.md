@@ -14,7 +14,7 @@
 
 ## Build and test
 
-Requires Rust 1.91+ (2024 edition), cmake and a C++ compiler (the on-device transcription engine, transcribe.cpp; `--no-default-features` leaves it out), FFmpeg 5.1+ with libx264/AAC, `ffprobe`, and `python3` (loopback test servers and exported render scripts). Unix only. The first build compiles the engine's C++ (several minutes). Static musl builds need a musl C++ toolchain (Alpine's `g++`); `build.rs` links its static `libstdc++.a`, and `TRANSCRIBE_CMAKE_ARGS=-DCMAKE_POSITION_INDEPENDENT_CODE=ON` is required (see `.github/workflows/release.yml`).
+Requires Rust 1.95+ (2024 edition), cmake and a C++ compiler (the on-device transcription engine, transcribe.cpp; `--no-default-features` leaves it out), FFmpeg 5.1+ with libx264/AAC, `ffprobe`, and `python3` (loopback test servers and exported render scripts). Unix only. The first build compiles the engine's C++ (several minutes). Static musl builds need a musl C++ toolchain (Alpine's `g++`); `build.rs` links its static `libstdc++.a`, and `TRANSCRIBE_CMAKE_ARGS=-DCMAKE_POSITION_INDEPENDENT_CODE=ON` is required (see `.github/workflows/release.yml`).
 
 ```sh
 cargo build --release                               # target/release/skywrite

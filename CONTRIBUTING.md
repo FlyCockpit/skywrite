@@ -14,7 +14,7 @@ Skywrite is licensed under the MIT License (see [LICENSE](./LICENSE)), copyright
 
 ## Development setup
 
-You need Rust 1.91 or newer (2024 edition), installed with [rustup](https://rustup.rs). The code is Unix-only (Linux and macOS). Install FFmpeg 5.1 or newer with `libx264` and AAC encoding, and `ffprobe` on your `PATH`. Integration tests also need `python3` for local loopback fixture servers. Run `skywrite doctor` to check the media tools. The [README](./README.md#development) lists the common commands.
+You need Rust 1.95 or newer (2024 edition), installed with [rustup](https://rustup.rs). The code is Unix-only (Linux and macOS). Install FFmpeg 5.1 or newer with `libx264` and AAC encoding, and `ffprobe` on your `PATH`. Integration tests also need `python3` for local loopback fixture servers. Run `skywrite doctor` to check the media tools. The [README](./README.md#development) lists the common commands.
 
 Record all testing friction, bugs and missing features with `skywrite nit 'description'`.
 
@@ -30,13 +30,13 @@ cargo test --locked
 
 While iterating, `scripts/verify-fast` runs formatting, Clippy and every test except the slow media-correctness tests listed in `scripts/verify-fast.skip`. It is a shortcut, not a substitute: run the full `cargo test --locked` before opening a pull request.
 
-CI checks formatting, Clippy and Rust 1.91 compatibility, runs tests on Linux and macOS, and checks licenses, bans and sources with `cargo deny`. RustSec advisories run weekly and on manual dispatch (see [deny.toml](./deny.toml)).
+CI checks formatting, Clippy and Rust 1.95 compatibility, runs tests on Linux and macOS, and checks licenses, bans and sources with `cargo deny`. RustSec advisories run weekly and on manual dispatch (see [deny.toml](./deny.toml)).
 
 ### Test baseline
 
 `main` is expected to stay fully green: a red or flaky test is a bug to fix at its root, in the test or the code; don't skip it, delete it or raise a timeout to get green. No suite is environment-bound. Verified so far:
 
-- CI: formatting, Clippy and `cargo deny` on Linux and `cargo test --locked --no-fail-fast` on Linux and macOS, all on stable Rust; `cargo check --all-targets --locked` on Rust 1.91 (the MSRV).
+- CI: formatting, Clippy and `cargo deny` on Linux and `cargo test --locked --no-fail-fast` on Linux and macOS, all on stable Rust; `cargo check --all-targets --locked` on Rust 1.95 (the MSRV).
 - Locally on Linux (2026-11-18, three consecutive runs under `nice -n 10` and `-j4` beside another heavy job): formatting, Clippy and `cargo test` on Rust 1.99 and 1.100, `cargo deny check licenses bans sources`, and `cargo +1.91.0 check --all-targets --locked`.
 
 Prerequisites are cmake and a C++ compiler (for the on-device transcription engine; `cargo build --no-default-features` builds without it), FFmpeg with libx264 and AAC, `ffprobe` and `python3`. `tests/ondevice.rs` runs the real engine only when `SKYWRITE_TEST_ONDEVICE_CACHE` names a cache holding the downloaded model; otherwise that one test skips itself. Caption burn-in tests also need the libass `subtitles` filter. Tests that use FFmpeg's `rubberband` filter skip themselves when it is missing (see AGENTS.md), so install it for full coverage; CI installs it on both platforms (on macOS through Homebrew's `ffmpeg-full`). The one ignored test, `tests/public_access_live.rs`, reads an explicitly authorized public fixture URL and is not part of the baseline; paid OpenRouter and S3/R2 checks are manual opt-ins, as below. Owned-TLS tests generate their short-lived certificates per run (`src/test_tls.rs`), so nothing in the tree expires.

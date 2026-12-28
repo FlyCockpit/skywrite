@@ -4,6 +4,13 @@ All notable changes to Skywrite are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- Building from source now needs Rust 1.95 or newer (was 1.91), because Takumi 2.23.2 needs it.
+- `skywrite image render` embeds upstream Takumi 2.23.2 (was 2.22.1).
+
 ## 1.1.1 - 2026-12-17
 
 ### Security

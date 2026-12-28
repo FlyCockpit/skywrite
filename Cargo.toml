@@ -2,7 +2,7 @@
 name = "skywrite"
 version = "1.1.1"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.95"
 description = "Agent-friendly media understanding, synchronization, and editing CLI"
 license = "MIT"
 authors = ["FlyCockpit LLC"]
@@ -36,7 +36,7 @@ flate2 = "1.1"
 # Already used by Takumi; inspect local image dimensions before decoding.
 imagesize = "0.15"
 # Original upstream stable renderer; HTML parsing and raster codecs are native.
-takumi = { version = "=2.22.1", default-features = false, features = ["from-html", "raster-backend", "png", "jpeg", "webp", "woff2"] }
+takumi = { version = "=2.23.2", default-features = false, features = ["from-html", "raster-backend", "png", "jpeg", "webp", "woff2"] }
 
 # Apache Arrow's maintained S3/R2 backend; credentials are supplied explicitly.
 object_store = { version = "=0.14.2", default-features = false, features = ["aws"] }
@@ -51,7 +51,7 @@ async-trait = "0.1"
 transcribe-cpp = { version = "0.6.0", default-features = false, optional = true }
 
 # Pure-Rust ONNX inference for the on-device YuNet face detector (MIT/Apache-2.0).
-tract-onnx = { version = "=0.23.11", default-features = false }
+tract-onnx = { version = "=0.23.12", default-features = false }
 # Already in the dependency tree via takumi; decode frame JPEGs and fixture PNGs.
 zune-jpeg = "0.5"
 png = "0.18"
