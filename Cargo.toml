@@ -2,7 +2,7 @@
 name = "skywrite"
 version = "1.1.1"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.95"
 description = "Agent-friendly media understanding, synchronization, and editing CLI"
 license = "MIT"
 authors = ["FlyCockpit LLC"]

@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://shieldcn.dev/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="https://github.com/FlyCockpit/skywrite/releases"><img src="https://shieldcn.dev/github/FlyCockpit/skywrite/release.svg" alt="GitHub release"></a>
-  <a href="https://www.rust-lang.org/tools/install"><img src="https://shieldcn.dev/badge/Rust-1.91%2B-orange.svg?logo=rust" alt="Rust 1.91+"></a>
+  <a href="https://www.rust-lang.org/tools/install"><img src="https://shieldcn.dev/badge/Rust-1.95%2B-orange.svg?logo=rust" alt="Rust 1.95+"></a>
   <a href="https://github.com/FlyCockpit"><img src="https://shieldcn.dev/badge/part%20of-FlyCockpit-0ea5e9.svg" alt="Part of FlyCockpit"></a>
 </p>
 
@@ -56,7 +56,7 @@ install -m 0755 "skywrite-$VERSION-$TARGET/skywrite" ~/.local/bin/
 export PATH="$HOME/.local/bin:$PATH"   # add this line to your shell profile to keep it
 ```
 
-**Or build from source.** This needs Rust 1.91 or newer ([rustup](https://rustup.rs)), and cmake and a C++ compiler for the on-device transcription engine that the default build includes (on Debian or Ubuntu: `apt-get install cmake g++`). The first build compiles that engine's C++ and takes several minutes.
+**Or build from source.** This needs Rust 1.95 or newer ([rustup](https://rustup.rs)), and cmake and a C++ compiler for the on-device transcription engine that the default build includes (on Debian or Ubuntu: `apt-get install cmake g++`). The first build compiles that engine's C++ and takes several minutes.
 
 ```sh
 git clone https://github.com/FlyCockpit/skywrite.git
@@ -108,7 +108,7 @@ The crate is not published to crates.io.
 
 ### Build from source
 
-Rust 1.91 or newer, cmake and a C++ compiler are required (`--no-default-features` builds without cmake and C++ but leaves out on-device transcription). The [Quick start](#quick-start) has the commands.
+Rust 1.95 or newer, cmake and a C++ compiler are required (`--no-default-features` builds without cmake and C++ but leaves out on-device transcription). The [Quick start](#quick-start) has the commands.
 
 `doctor` lists model `providers` and checks that each configured custom provider answers its `/models` (no generation; OpenRouter is not contacted; `network_checked` says whether any check ran). It also reports `face_detector` (whether the pinned pure-Rust on-device YuNet face detector `ondevice:yunet-2023mar` is downloaded and how to pre-fetch it), `face_matcher` (whether the pinned pure-Rust on-device SFace face matcher `ondevice:sface-2021dec`, 39 MB, Apache-2.0, cosine default threshold `0.363`, is downloaded and how to pre-fetch it), `audio_stretcher.rubberband_available`: whether this FFmpeg has the `rubberband` filter used for pitch-preserving speed changes (see [edit format](docs/edit-format.md)). It also reports `burned_captions.subtitles_filter_available`: whether this FFmpeg has the libass `subtitles` filter that burned-in captions need. When the filter is missing, a `fix` hint says how to get it (see [Installation](#installation)).
 
@@ -310,7 +310,7 @@ skywrite image render --file title.html -o title.png --width 1280 --height 720
 skywrite image render --file card.json -o card.webp --quality 90 --font ./Brand.ttf
 ```
 
-The renderer embeds original upstream `takumi = 2.23.2` with its `from-html` feature, not a CLI fork. No external Takumi executable, browser, FFmpeg, or system fonts are needed for this command. Rust 1.91 or newer is required to build Skywrite. An unmodified Geist variable font is embedded under its [SIL Open Font License](assets/fonts/OFL.txt); use repeated `--font PATH` to register extra local font files. Select their family in your template. Glyph coverage follows the registered fonts.
+The renderer embeds original upstream `takumi = 2.23.2` with its `from-html` feature, not a CLI fork. No external Takumi executable, browser, FFmpeg, or system fonts are needed for this command. Rust 1.95 or newer is required to build Skywrite. An unmodified Geist variable font is embedded under its [SIL Open Font License](assets/fonts/OFL.txt); use repeated `--font PATH` to register extra local font files. Select their family in your template. Glyph coverage follows the registered fonts.
 
 Templates are `.html`/`.htm` fragments or upstream Takumi JSON nodes, for example `{"type":"text","text":"Hello","style":{"fontSize":48,"color":"white"}}`. HTML supports upstream inline `style` and `tw` attributes. The stable upstream HTML entry point discards stylesheet elements, so Skywrite rejects `<style>`/`<link>` inputs with guidance to use inline styles. HTML error recovery follows upstream; this is a layout renderer with no JavaScript execution. PNG preserves alpha; WebP/JPEG accept `--quality 0..100` (default 75); PNG rejects quality because it is lossless. The format is inferred from the output extension unless supplied explicitly.
 
@@ -349,7 +349,7 @@ cargo test --locked
 cargo deny check   # licenses, bans, sources and RustSec advisories; see deny.toml
 ```
 
-CI runs these checks on Linux and macOS, plus a compile check with the minimum supported Rust version (1.91).
+CI runs these checks on Linux and macOS, plus a compile check with the minimum supported Rust version (1.95).
 
 While iterating, `scripts/verify-fast` is a quicker local check: formatting, Clippy and every test except the slow media tests listed in `scripts/verify-fast.skip`. CI does not run it, and it does not replace `cargo test --locked` before a change lands.
 

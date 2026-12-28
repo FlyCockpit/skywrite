@@ -10,7 +10,7 @@ The normal Rust test suite (`cargo test --locked`) runs offline against media
 generated locally with FFmpeg, together with formatting and all-target Clippy
 with warnings denied. Continuous integration runs it on Linux and macOS and
 checks that the crate still compiles with the minimum supported Rust version
-(1.91). The minimum-version check establishes compilation, not a second full
+(1.95). The minimum-version check establishes compilation, not a second full
 runtime test matrix. None of this claims production readiness or actual Final
 Cut/Resolve import.
 
